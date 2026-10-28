@@ -1,0 +1,378 @@
+// Office Boy Tracker — Self-Hosted PostgreSQL Database Schema (Prisma ORM)
+// Direct Admin-to-Computer Architecture (Zero Google or Firebase Dependencies)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Organization {
+  id                         String   @id @default(uuid())
+  name                       String
+  legalName                  String?
+  industry                   String   @default("Accounting & Financial Advisory")
+  timezone                   String   @default("Asia/Kolkata")
+  workStartTime              String   @default("09:30")
+  workEndTime                String   @default("18:30")
+  gracePeriodMinutes         Int      @default(15)
+  halfDayThresholdHours      Float    @default(4.0)
+  idleThresholdSeconds       Int      @default(300) // Default 5 minutes (300s)
+  weekendDays                String[] @default(["Saturday", "Sunday"])
+  holidays                   String[] @default([])
+  requireMonitoringConsent   Boolean  @default(true)
+  monitoringNoticeText       String   @default("Authorized organizational activity and screen monitoring is active during work sessions.")
+  dataRetentionDays          Int      @default(90)
+  csvDelimiter               String   @default(",")
+  csvPreventFormulaInjection Boolean  @default(true)
+  sessionTimeoutMinutes      Int      @default(480)
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  adminUsers            AdminUser[]
+  departments           Department[]
+  teams                 Team[]
+  employees             Employee[]
+  devices               Device[]
+  applicationCategories ApplicationCategory[]
+  reportExports         ReportExport[]
+  auditLogs             AuditLog[]
+}
+
+model AdminUser {
+  id             String       @id @default(uuid())
+  organizationId String
+  username       String       @unique
+  email          String       @unique
+  name           String
+  passwordHash   String
+  passwordSalt   String
+  role           String       @default("SUPER_ADMIN") // SUPER_ADMIN, HR_MANAGER, TEAM_LEAD, AUDITOR
+  isActive       Boolean      @default(true)
+  lastLoginAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  monitoringSessions MonitoringSession[]
+  reportExports      ReportExport[]
+  auditLogs          AuditLog[]
+
+  @@index([organizationId])
+}
+
+model Department {
+  id             String       @id @default(uuid())
+  organizationId String
+  name           String
+  code           String
+  managerName    String?
+  description    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  teams          Team[]
+  employees      Employee[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId])
+}
+
+model Team {
+  id             String       @id @default(uuid())
+  organizationId String
+  departmentId   String
+  name           String
+  leadName       String?
+  description    String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department     Department   @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  employees      Employee[]
+
+  @@index([organizationId])
+  @@index([departmentId])
+}
+
+model Employee {
+  id                String    @id @default(uuid())
+  organizationId    String
+  employeeCode      String    // e.g., EMP-1001
+  name              String
+  email             String
+  departmentId      String
+  teamId            String?
+  designation       String
+  employmentStatus  String    @default("Active") // Active, Inactive, On Leave
+  currentStatus     String    @default("Offline") // Active, Idle, On Break, Offline
+  assignedDeviceId  String?
+  avatarColor       String    @default("#0F172A")
+  isDemoRecord      Boolean   @default(false)
+  lastSyncAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department         Department          @relation(fields: [departmentId], references: [id])
+  team               Team?               @relation(fields: [teamId], references: [id])
+  devices            Device[]
+  workSessions       WorkSession[]
+  activityEvents     ActivityEvent[]
+  applicationUsages  ApplicationUsage[]
+  attendanceRecords  AttendanceRecord[]
+  timesheets         Timesheet[]
+  monitoringSessions MonitoringSession[]
+
+  @@unique([organizationId, employeeCode])
+  @@index([organizationId])
+  @@index([departmentId])
+  @@index([teamId])
+}
+
+model Device {
+  id                  String    @id @default(uuid())
+  organizationId      String
+  employeeId          String?
+  deviceCode          String    // Unique Device ID (e.g., WIN-WS-101)
+  hostname            String
+  osVersion           String    @default("Windows 11 Pro 23H2")
+  agentVersion        String    @default("1.0.0-win64")
+  enrollmentTokenHash String
+  enrollmentTokenSalt String
+  deviceSecretHash    String
+  deviceSecretSalt    String
+  enrollmentStatus    String    @default("Active") // Pending Approval, Active, Deactivated, Revoked
+  isAuthorized        Boolean   @default(true)
+  isOnline            Boolean   @default(false)
+  screenStreamAllowed Boolean   @default(true)
+  lastHeartbeatAt     DateTime?
+  enrolledAt          DateTime?
+  ipAddress           String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  organization        Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee            Employee?           @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  heartbeats          AgentHeartbeat[]
+  workSessions        WorkSession[]
+  monitoringSessions  MonitoringSession[]
+
+  @@unique([organizationId, deviceCode])
+  @@index([organizationId])
+  @@index([employeeId])
+}
+
+model AgentHeartbeat {
+  id                String   @id @default(uuid())
+  deviceId          String
+  timestamp         DateTime @default(now())
+  cpuUsagePercent   Float?
+  memoryUsageMb     Float?
+  currentStatus     String   // Active, Idle, On Break
+  activeWindowTitle String?
+  activeExecutable  String?
+  secondsSinceInput Int      @default(0)
+
+  device            Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, timestamp])
+}
+
+model WorkSession {
+  id                  String    @id @default(uuid())
+  employeeId          String
+  deviceId            String?
+  date                String    // YYYY-MM-DD
+  systemLoginAt       DateTime  // Computer startup / agent startup
+  systemLogoutAt      DateTime? // Computer shutdown / agent stop
+  firstActivityAt     DateTime? // Actual employee first input
+  lastActivityAt      DateTime? // Actual employee last input
+  activeSeconds       Int       @default(0)
+  idleSeconds         Int       @default(0)
+  breakSeconds        Int       @default(0)
+  offlineSeconds      Int       @default(0)
+  keyboardEventsCount Int       @default(0)
+  mouseEventsCount    Int       @default(0)
+  status              String    @default("Active") // Active, Idle, On Break, Completed
+  isDemoRecord        Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  employee            Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  device              Device?   @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, date])
+}
+
+model ActivityEvent {
+  id                  String   @id @default(uuid())
+  employeeId          String
+  workSessionId       String?
+  date                String   // YYYY-MM-DD
+  timestamp           DateTime @default(now())
+  eventType           String   // AGENT_STARTED, SESSION_STARTED, ACTIVE_STARTED, IDLE_STARTED, BREAK_STARTED, BREAK_ENDED, APP_SWITCHED, APP_INTERVAL_ENDED, SCREEN_MONITOR_STARTED, SCREEN_MONITOR_ENDED, AGENT_DISCONNECTED, AGENT_RECONNECTED, SESSION_ENDED
+  description         String
+  applicationName     String?
+  executableName      String?
+  durationSeconds     Int      @default(0)
+  keyboardEventsCount Int      @default(0)
+  mouseEventsCount    Int      @default(0)
+  isDemoRecord        Boolean  @default(false)
+
+  employee            Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, date])
+  @@index([eventType])
+}
+
+model ApplicationUsage {
+  id                  String   @id @default(uuid())
+  employeeId          String
+  date                String   // YYYY-MM-DD
+  applicationName     String
+  executableName      String
+  categoryId          String?
+  productivity        String   @default("Productive") // Productive, Neutral, Nonproductive
+  durationSeconds     Int      @default(0)
+  firstUsedAt         DateTime
+  lastUsedAt          DateTime
+  keyboardEventsCount Int      @default(0)
+  mouseEventsCount    Int      @default(0)
+  isDemoRecord        Boolean  @default(false)
+
+  employee            Employee             @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  category            ApplicationCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([employeeId, date])
+  @@index([executableName])
+}
+
+model ApplicationCategory {
+  id               String             @id @default(uuid())
+  organizationId   String
+  applicationName  String
+  executableName   String
+  categoryName     String
+  productivity     String             // Productive, Neutral, Nonproductive
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  organization     Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  usages           ApplicationUsage[]
+
+  @@unique([organizationId, executableName])
+  @@index([organizationId])
+}
+
+model AttendanceRecord {
+  id                  String    @id @default(uuid())
+  employeeId          String
+  date                String    // YYYY-MM-DD
+  status              String    // Present, Absent, Late Arrival, Early Departure, Half Day, Leave, Holiday, Weekly Off
+  firstLoginAt        DateTime?
+  lastLogoutAt        DateTime?
+  totalTrackedSeconds Int       @default(0)
+  activeSeconds       Int       @default(0)
+  idleSeconds         Int       @default(0)
+  breakSeconds        Int       @default(0)
+  lateMinutes         Int       @default(0)
+  earlyLeaveMinutes   Int       @default(0)
+  correctedByAdminId  String?
+  correctionNote      String?
+  isDemoRecord        Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  employee            Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, date])
+  @@index([date, status])
+}
+
+model Timesheet {
+  id                  String    @id @default(uuid())
+  employeeId          String
+  date                String    // YYYY-MM-DD
+  systemLoginAt       DateTime?
+  systemLogoutAt      DateTime?
+  firstActivityAt     DateTime?
+  lastActivityAt      DateTime?
+  totalTrackedSeconds Int       @default(0)
+  activeSeconds       Int       @default(0)
+  idleSeconds         Int       @default(0)
+  breakSeconds        Int       @default(0)
+  offlineSeconds      Int       @default(0)
+  sessionCount        Int       @default(1)
+  attendanceStatus    String    @default("Present")
+  calculationStatus   String    @default("Finalized") // In Progress, Finalized, Corrected
+  correctedByAdminId  String?
+  correctionReason    String?
+  isDemoRecord        Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  employee            Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, date])
+  @@index([date])
+}
+
+model MonitoringSession {
+  id                  String    @id @default(uuid())
+  organizationId      String
+  employeeId          String
+  deviceId            String
+  adminUserId         String
+  status              String    @default("Authorized") // Active, Ended, Offline
+  purposeReason       String
+  employeeNotified    Boolean   @default(true)
+  startedAt           DateTime  @default(now())
+  endedAt             DateTime?
+  lastFrameAt         DateTime?
+
+  employee            Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  device              Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  adminUser           AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+  @@index([deviceId])
+}
+
+model ReportExport {
+  id             String       @id @default(uuid())
+  organizationId String
+  adminUserId    String
+  reportType     String
+  filterSummary  String
+  rowCount       Int
+  exportedAt     DateTime     @default(now())
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  adminUser      AdminUser    @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, exportedAt])
+}
+
+model AuditLog {
+  id             String       @id @default(uuid())
+  organizationId String
+  adminUserId    String?
+  adminName      String
+  action         String
+  targetEntity   String
+  targetId       String?
+  details        String
+  ipAddress      String?
+  timestamp      DateTime     @default(now())
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  adminUser      AdminUser?   @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, timestamp])
+}
