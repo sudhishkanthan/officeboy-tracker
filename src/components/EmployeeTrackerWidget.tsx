@@ -1,3 +1,4 @@
+import { version as appVersion } from '../../package.json';
 import { boundedSample, LanRetry } from '../utils/lan-recovery';
 import { businessDate, type Schedule } from '../utils/business-time';
 import React, { useState, useEffect, useRef } from 'react';
@@ -783,7 +784,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           <span>{status === 'Active' ? 'Working Time' : 'Break Time'}</span>
           <span className="text-blue-200/50">•</span>
           <span className={`font-mono text-[9px] ${serverOnline ? 'text-emerald-300/90' : 'text-rose-300'}`}>
-            v1.0.1 {serverOnline ? `(${lastSyncTime})` : '(Offline)'}
+            v{appVersion} {serverOnline ? `(${lastSyncTime})` : '(Offline)'}
           </span>
         </div>
       </div>

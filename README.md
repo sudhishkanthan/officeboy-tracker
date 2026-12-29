@@ -106,3 +106,11 @@ Before shipping a host, use Node 24 on the developer workstation to run
 An expired or unverifiable signed license blocks manual employee creation, device enrollment through the Devices API and legacy staff import. Existing attendance collection, automatic device association, sign-in, exports and renewal stay available. Older installations without a signed activation remain operational under Legacy until upgraded. Local recovery archives include activation. In-app restores retain the current host license.
 
 This offline model trusts the host, database and clock. It binds to the workspace ID, not physical hardware. It does not prevent full database cloning or provide remote revocation. Payment verification, issuance records and delivery are manual.
+
+## Windows release candidate
+
+Use a clean checkout on Windows x64 with Node 24 and the .NET Framework compiler. Run `npm ci`, then `npm run verify:release`. The smoke test starts the bundled server on a temporary local port with an isolated database and throwaway issuer, then tests registration, restart and renewal. Run `npm run package` for the NSIS installer and portable executable. Packaging does not publish releases.
+
+The Windows candidate workflow checks packaged files and attaches the two executables and SHA-256 checksums to the workflow run for 14 days. These are unsigned test builds. Keep the issuer private key off the build machine. Configure the host verification key before creating a real workspace.
+
+Before distribution, verify both builds on Windows, including upgrade from a backup of the previous version, first launch, employee login, network loss, shutdown, single-use owner resume, report export, restore and uninstall. Check the collector on a consenting test workstation. Sign and verify distribution binaries and regenerate checksums after signing.

@@ -111,7 +111,9 @@ async function startServer() {
   const activeLanSessions = new Map<string, ActiveLanSession>();
 
   function getLocalLanIps(): { ip: string; iface: string }[] {
-    const interfaces = os.networkInterfaces();
+    if (process.env.OBT_LOOPBACK_ONLY === '1') return [];
+    let interfaces: ReturnType<typeof os.networkInterfaces>;
+    try { interfaces = os.networkInterfaces(); } catch { return []; }
     const results: { ip: string; iface: string }[] = [];
     for (const [name, addrs] of Object.entries(interfaces)) {
       if (!addrs) continue;
@@ -2023,7 +2025,7 @@ async function startServer() {
         enrollmentTokenPreview: 'obt_enroll_active',
         enrollmentStatus: 'Active',
         isAuthorized: true,
-        isOnline: effectiveStatus !== 'Offline',
+        isOnline: true,
         screenStreamAllowed: true,
         lastHeartbeatAt: effectiveLastPingAt,
         enrolledAt: now,
@@ -2036,7 +2038,7 @@ async function startServer() {
       if (actualHostname) {
         dev.hostname = actualHostname;
       }
-      dev.isOnline = effectiveStatus !== 'Offline';
+      dev.isOnline = true;
       if (effectiveLastPingAt > (dev.lastHeartbeatAt || '')) {
         dev.lastHeartbeatAt = effectiveLastPingAt;
       }
@@ -4071,9 +4073,10 @@ async function startServer() {
   let currentPort = PORT;
 
   function attemptListen(portToTry: number) {
-    httpServer.listen(portToTry, '0.0.0.0', () => {
+    httpServer.listen(portToTry, process.env.OBT_LOOPBACK_ONLY === '1' ? '127.0.0.1' : '0.0.0.0', () => {
+      if (process.env.OBT_LOOPBACK_ONLY === '1') process.send?.({ port: (httpServer.address() as {port:number}).port });
       console.log(`Office Boy Tracker Self-Hosted Server & WSS listening on http://localhost:${portToTry}`);
-      startUdpDiscoveryService();
+      if (process.env.OBT_LOOPBACK_ONLY !== '1') startUdpDiscoveryService();
     });
   }
 

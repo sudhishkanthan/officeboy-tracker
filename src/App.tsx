@@ -1,3 +1,4 @@
+import { version as appVersion } from '../package.json';
 import type { CloudSessionPayload } from './services/firebase';
 import { withCloudHistory, cloudEmployee, cloudEventKey } from './utils/cloud-session';
 import { reportingData } from './utils/time-accounting';
@@ -1461,9 +1462,9 @@ export default function App() {
         </div>
 
         {/* Bottom Version Footer */}
-        <div className="py-3 px-2 border-t border-white/10 flex items-center justify-center gap-1.5 text-[10px] font-mono text-[#BCD4F2]">
-          <Cloud className="w-3.5 h-3.5" />
-          <span>v1.0.1</span>
+        <div className="py-3 px-1 border-t border-white/10 flex items-center justify-center gap-1.5 text-[10px] font-mono text-[#BCD4F2]">
+          {sidebarExpanded && <Cloud className="w-3.5 h-3.5" />}
+          <span className="whitespace-nowrap">v{appVersion}</span>
         </div>
       </aside>
 

@@ -1,0 +1,48 @@
+name: Windows release candidate
+on:
+  push:
+    branches: [feature/v1.1.0-stability]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:release
+      - run: npm run build:telemetry
+      - run: npx --no-install electron-builder --win nsis portable --x64 --publish never
+      - name: Verify packaged files and checksum both executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'release/win-unpacked/resources/app.asar.unpacked'
+          foreach ($file in 'dist/index.html','dist-server/server.cjs','electron/telemetry-collector.exe','electron/preload.cjs','electron/shift-end.cjs') {
+            if ((Get-Item "$root/$file").Length -lt 1) { throw "Empty $file" }
+          }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $lines = foreach ($kind in 'Setup','Portable') {
+            $name = "OfficeBoy-$kind-$version-x64.exe"
+            $hash = Get-FileHash "release/$name" -Algorithm SHA256
+            "$($hash.Hash)  $name"
+          }
+          $lines | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: officeboy-windows-x64-${{ github.sha }}
+          path: |
+            release/OfficeBoy-*.exe
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

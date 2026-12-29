@@ -1,7 +1,7 @@
 {
   "name": "officeboy-tracker",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0-rc.1",
   "description": "Enterprise Employee & Work Session Telemetry System",
   "author": "Nexus Path Studios",
   "type": "module",
@@ -17,14 +17,15 @@
     "electron": "electron .",
     "electron:dev": "electron .",
     "electron:prod": "vite build && npm run build:server && electron .",
-    "build:telemetry": "powershell -Command \"if (Test-Path C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe) { & C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /out:electron\\telemetry-collector.exe electron\\TelemetryCollector.cs }\"",
+    "build:telemetry": "node scripts/build-telemetry.mjs",
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs --external:electron --external:vite",
     "build:all": "npm run build:telemetry && vite build && npm run build:server",
-    "package": "npm run build:all && npx electron-builder --win",
-    "package:dir": "npm run build:all && npx electron-builder --win dir",
-    "package:portable": "npm run build:all && npx electron-builder --win portable",
-    "package:installer": "npm run build:all && npx electron-builder --win nsis",
-    "dist": "npm run package"
+    "package": "npm run build:all && electron-builder --win --publish never",
+    "package:dir": "npm run build:all && electron-builder --win dir --publish never",
+    "package:portable": "npm run build:all && electron-builder --win portable --publish never",
+    "package:installer": "npm run build:all && electron-builder --win nsis --publish never",
+    "dist": "npm run package",
+    "verify:release": "npm run lint && npm test && npm run build && npm run build:server && node scripts/smoke-release.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -59,7 +60,7 @@
   "build": {
     "appId": "com.nexuspath.officeboytracker",
     "productName": "Office Boy Tracker",
-    "copyright": "Copyright © 2026 Nexus Path Studios",
+    "copyright": "Copyright \u00a9 2026 Nexus Path Studios",
     "directories": {
       "output": "release"
     },
@@ -102,7 +103,11 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Office Boy Tracker",
       "installerIcon": "public/assets/1.ico",
-      "uninstallerIcon": "public/assets/1.ico"
+      "uninstallerIcon": "public/assets/1.ico",
+      "artifactName": "OfficeBoy-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "OfficeBoy-Portable-${version}-${arch}.${ext}"
     }
   }
 }

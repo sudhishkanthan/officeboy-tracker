@@ -1,3 +1,4 @@
+import { version as appVersion } from '../../package.json';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Lock,
@@ -1269,7 +1270,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             <div className="text-sm font-black tracking-wide text-white flex items-center gap-2">
               <span>Office Boy Tracker</span>
               <span className="text-[10px] bg-yellow-400 text-[#0F294A] font-black px-1.5 py-0.2 rounded-full uppercase">
-                v1.0.1
+                v{appVersion}
               </span>
             </div>
             <div className="text-[11px] text-blue-200/80 font-medium">
