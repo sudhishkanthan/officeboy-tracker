@@ -106,7 +106,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [invitedCredentials, setInvitedCredentials] = useState<{
     email: string;
     username: string;
-    password: string;
     role: string;
   } | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
@@ -126,6 +125,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleTriggerCloudSync = async () => {
+    if (currentAdmin?.role !== 'SUPER_ADMIN') {
+      setErrorBanner('Super administrator required.');
+      return;
+    }
     setCloudSyncing(true);
     try {
       await syncDatabaseToFirebase(db);
@@ -178,7 +181,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setInvitedCredentials({
         email,
         username: derivedUser,
-        password: newAdminPassword,
         role: newAdminRole,
       });
       setNewAdminUsername('');
@@ -348,7 +350,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
                     <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Product License Key</p>
-                    <p className="font-mono font-bold text-white tracking-wide">{db.organization.licenseKey || 'NPS-OBT-8942-7741-9258-ENT'}</p>
+                    <p className="font-mono font-bold text-white tracking-wide">{db.organization.licenseKey ? '•••• ' + db.organization.licenseKey.slice(-4) : 'Not configured'}</p>
                   </div>
                   <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
                     <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Workstation Entitlement</p>
@@ -657,7 +659,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => onDownloadBackup('sql')}
+                disabled={!owner} onClick={() => onDownloadBackup('sql')}
                 className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer"
               >
                 <Download className="w-4 h-4 text-blue-600" />
@@ -666,7 +668,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onDownloadBackup('json')}
+                disabled={!owner} onClick={() => onDownloadBackup('json')}
                 className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer"
               >
                 <Download className="w-4 h-4 text-emerald-600" />
@@ -884,20 +886,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         Administrator Successfully Invited &amp; Saved!
                       </p>
                       <p className="text-emerald-700 dark:text-emerald-300 font-mono text-[11px]">
-                        Email: <strong>{invitedCredentials.email}</strong> • Password: <strong>{invitedCredentials.password}</strong> • Role: <strong>{invitedCredentials.role}</strong>
+                        Email: <strong>{invitedCredentials.email}</strong> • Role: <strong>{invitedCredentials.role}</strong>
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(`Office Boy Tracker Administrator Credentials:\nEmail: ${invitedCredentials.email}\nPassword: ${invitedCredentials.password}\nRole: ${invitedCredentials.role}`);
+                        navigator.clipboard.writeText(`Office Boy Tracker Administrator Account:\nEmail: ${invitedCredentials.email}\nRole: ${invitedCredentials.role}`);
                         setCopiedInvite(true);
                         setTimeout(() => setCopiedInvite(false), 2000);
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 text-xs font-semibold cursor-pointer hover:bg-emerald-100"
                     >
                       {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copiedInvite ? 'Copied' : 'Copy Credentials'}
+                      {copiedInvite ? 'Copied' : 'Copy account details'}
                     </button>
                   </div>
                 )}

@@ -1,3 +1,4 @@
+import * as employeeAuth from '../src/server/employee-auth.ts';
 import { reconcileInput } from '../src/utils/lan-recovery.ts';
 import { timeTotals } from '../src/utils/time-accounting.ts';
 // Node 24. Exercise the LAN handlers with a controlled clock and in-memory transports.
@@ -5,7 +6,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { createInitialDatabaseState } from '../src/server/store.ts';
+import { dashboardState, createInitialDatabaseState } from '../src/server/store.ts';
 import { businessDate } from '../src/utils/business-time.ts';
 import * as attendance from '../src/server/attendance.ts';
 
@@ -20,12 +21,15 @@ const from = source.indexOf("app.post(['/api/employee/lan-connect'");
 const to = source.indexOf("app.post('/api/employees'", from);
 assert(from >= 0 && to > from);
 const store = createInitialDatabaseState();
-store.db.employees.push({ id:'employee', employeeCode:'EMP01', name:'Sample', password:'test only' });
+store.db.employees.push({ id:'employee', employeeCode:'EMP01', name:'Sample', employmentStatus:'Active', password:'test only' });
+employeeAuth.protectEmployees(store);
+const tokens = new Map();
+let latest;
 const routes = new Map();
 let sweep;
 function start() {
   const env = {
-    ...attendance, reconcileInput, timeTotals, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
+    dashboardState, ...employeeAuth, ...attendance, reconcileInput, timeTotals, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
     app:{post(paths,...handlers){
       for (const path of [paths].flat()) routes.set(path,(req,res) => {
         const chain = handlers.slice();
@@ -39,15 +43,28 @@ function start() {
 }
 function send(route, data={}) {
   let response;
-  const req = {headers:{},socket:{remoteAddress:'127.0.0.1'},body:{employeeId:'employee',...data}};
+  const sessionStartedAt = data.sessionStartedAt || latest;
+  const token = tokens.get(sessionStartedAt);
+  const shiftToken = data.reason === 'shutdown' ? token?.shutdownToken : token?.shiftToken;
+  const req = {headers:{},socket:{remoteAddress:'127.0.0.1'},body:{employeeId:'employee',sessionStartedAt,shiftToken,...data}};
   const res = {status(code){throw new Error('Unexpected HTTP ' + code);},json(value){response=value;}};
   routes.get('/api/employee/lan-'+route)(req,res);
   assert(response.success);
+  if (route === 'connect') {
+    latest = response.sessionStartedAt;
+    tokens.set(latest,response);
+    assert(!('password' in response.employee));
+    assert(!('pin' in response.employee));
+  }
   return response;
 }
 start();
 const login = () => send('connect',{password:'test only'}).sessionStartedAt;
+assert.throws(()=>send('connect',{}),/401/);
+assert.throws(()=>send('connect',{password:'invalid'}),/401/);
 const first = login();
+assert.throws(()=>send('status',{status:'Active',shiftToken:''}),/401/);
+assert.throws(()=>send('disconnect',{reason:'shutdown',shiftToken:tokens.get(first).shiftToken}),/401/);
 const pulse = (activeSeconds, sessionStartedAt=first) => send('status',{
   status:'Active', sessionStartedAt, lastPingAt:iso(), activeSeconds, mouseClicks:1,
 });

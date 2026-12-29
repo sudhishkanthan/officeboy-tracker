@@ -25,7 +25,7 @@ for (const hour of ['05','06']) {
 const dir = mkdtempSync(path.join(tmpdir(),'obt-events-'));
 try {
   const instant = '2027-01-01T00:05:01.000Z';
-  const data = {serverUrl:'http://localhost:3000',employeeId:'fixture',sessionStartedAt:'2026-12-31T15:30:00Z',activeSeconds:1200,lanInput:{clicks:12,keys:40}};
+  const data = {serverUrl:'http://localhost:3000',employeeId:'fixture',shiftToken:'live-only',shutdownToken:'end-only',sessionStartedAt:'2026-12-31T15:30:00Z',activeSeconds:1200,lanInput:{clicks:12,keys:40}};
   const offline = queue.shutdownQueue(dir,async () => ({confirmed:false}));
   await offline.record(data,instant);
   assert.equal(readdirSync(dir).length,1);
@@ -41,6 +41,8 @@ try {
   assert.equal(calls[0].body.activeSeconds,1200);
   assert.deepEqual(calls[0].body.lanInput,data.lanInput);
   assert.equal(calls[0].body.reason,'shutdown');
+  assert.equal(calls[0].body.shiftToken,'end-only');
+  assert(!JSON.stringify(calls[0]).includes('live-only'));
   assert.equal(readdirSync(dir).length,0);
 } finally {
   rmSync(dir,{recursive:true,force:true});

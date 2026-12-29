@@ -1323,7 +1323,7 @@ function notifyServerDisconnectSync() {
     try {
       const urlObj = new URL(`${targetBase}/api/employee/lan-disconnect`);
       const lib = urlObj.protocol === 'https:' ? require('https') : require('http');
-      const bodyStr = JSON.stringify({ employeeId: empId, reason: 'disconnect' });
+      const bodyStr = JSON.stringify({ employeeId: empId, reason: 'disconnect', sessionStartedAt:currentTrayData.sessionStartedAt, shiftToken:currentTrayData.shiftToken });
       const req = lib.request(
         {
           hostname: urlObj.hostname,

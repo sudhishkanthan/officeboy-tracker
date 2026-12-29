@@ -56,7 +56,6 @@ interface EmployeeManagementViewProps {
     leadName: string;
     description: string;
   }) => Promise<void>;
-  onConnectEmployeeLan?: (employeeId: string) => Promise<void>;
   onDisconnectEmployeeLan?: (employeeId: string) => Promise<void>;
   onUpdateEmployeeLanStatus?: (employeeId: string, status: EmployeeActivityStatus) => Promise<void>;
   // Deprecated device props preserved for compatibility
@@ -71,15 +70,12 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
   onUpdateEmployee,
   onCreateDepartment,
   onCreateTeam,
-  onConnectEmployeeLan,
   onDisconnectEmployeeLan,
   onUpdateEmployeeLanStatus,
 }) => {
   const [activeTab, setActiveTab] = useState<'lan_connections' | 'employees' | 'org_units' | 'lan_guide'>('lan_connections');
 
   // Quick LAN Connect state
-  const [selectedConnectEmpId, setSelectedConnectEmpId] = useState<string>(db.employees[0]?.id || '');
-  const [connectingLan, setConnectingLan] = useState(false);
   const [copiedLanUrl, setCopiedLanUrl] = useState(false);
 
   // Department Form
@@ -98,14 +94,13 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
   const [empName, setEmpName] = useState('');
   const [empEmail, setEmpEmail] = useState('');
   const [empUsername, setEmpUsername] = useState('');
-  const [empPassword, setEmpPassword] = useState('123456');
+  const [empPassword, setEmpPassword] = useState('');
   const [empCode, setEmpCode] = useState('');
   const [empDeptId, setEmpDeptId] = useState(db.departments[0]?.id || '');
   const [empTeamId, setEmpTeamId] = useState('');
   const [empDesignation, setEmpDesignation] = useState('Accountant & Financial Auditor');
   const [creatingEmp, setCreatingEmp] = useState(false);
   const [empSuccessMsg, setEmpSuccessMsg] = useState<string | null>(null);
-  const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
 
   const lanUrl = lanInfo?.lanUrl || `http://127.0.0.1:3000`;
   const primaryIp = lanInfo?.lanIp || '127.0.0.1';
@@ -116,24 +111,6 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
     setTimeout(() => setCopiedLanUrl(false), 2500);
   };
 
-  const handleQuickConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedConnectEmpId) return;
-    setConnectingLan(true);
-    try {
-      if (onConnectEmployeeLan) {
-        await onConnectEmployeeLan(selectedConnectEmpId);
-      } else {
-        await fetch('/api/employee/lan-connect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ employeeId: selectedConnectEmpId }),
-        });
-      }
-    } finally {
-      setConnectingLan(false);
-    }
-  };
 
   const handleCreateDeptSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,7 +151,7 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
         name: empName.trim(),
         email: empEmail.trim(),
         username: empUsername.trim() || empName.trim().toLowerCase().replace(/\s+/g, '.'),
-        password: empPassword.trim() || '123456',
+        password: empPassword.trim() || '',
         employeeCode: empCode.trim() || undefined,
         teamId: empTeamId || undefined,
         designation: empDesignation.trim() || 'Staff',
@@ -184,7 +161,7 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
       setEmpName('');
       setEmpEmail('');
       setEmpUsername('');
-      setEmpPassword('123456');
+      setEmpPassword('');
       setEmpCode('');
       setEmpDesignation('');
       setEmpTeamId('');
@@ -331,42 +308,15 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
             <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#15437E] dark:text-blue-400 mb-1">
-                  Instant Employee Check-In
+                  Employee sign-in
                 </div>
                 <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-2">
                   Connect Employee on LAN
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
-                  Start or simulate an active LAN session for any staff member directly from the admin console.
+                  Employees sign in from their workstation using the company code, username and password or assigned PIN.
+                  For a closed shift, a Super Admin can approve a return from Attendance.
                 </p>
-
-                <form onSubmit={handleQuickConnect} className="space-y-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Select Staff Member
-                    </label>
-                    <select
-                      value={selectedConnectEmpId}
-                      onChange={(e) => setSelectedConnectEmpId(e.target.value)}
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white"
-                    >
-                      {activeEmployees.map((e) => (
-                        <option key={e.id} value={e.id}>
-                          {e.name} ({e.employeeCode}) · {e.currentStatus}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={connectingLan}
-                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#15437E] hover:bg-[#0F3466] text-white font-bold text-xs uppercase tracking-wider shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5 text-[#FACC15]" />
-                    <span>{connectingLan ? 'Connecting...' : 'Connect to LAN Shift'}</span>
-                  </button>
-                </form>
               </div>
 
               <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
@@ -471,24 +421,14 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
                                 {s.currentStatus === 'On Break' ? 'Resume' : 'Break'}
                               </button>
                             )}
-                            <button
+                            {onDisconnectEmployeeLan && <button
                               type="button"
-                              onClick={async () => {
-                                if (onDisconnectEmployeeLan) {
-                                  await onDisconnectEmployeeLan(s.employeeId);
-                                } else {
-                                  await fetch('/api/employee/lan-disconnect', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ employeeId: s.employeeId }),
-                                  });
-                                }
-                              }}
+                              onClick={() => onDisconnectEmployeeLan(s.employeeId)}
                               className="px-2.5 py-1 rounded bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-semibold hover:bg-rose-100 cursor-pointer"
                             >
                               <Power className="w-3 h-3 inline mr-1" />
                               Disconnect
-                            </button>
+                            </button>}
                           </td>
                         </tr>
                       );
@@ -576,9 +516,8 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
                     Employee Password *
                   </label>
                   <input
-                    type="text"
-                    required
-                    placeholder="e.g. 123456"
+                    type="password" required minLength={12} maxLength={256}
+                    placeholder="At least 12 characters"
                     value={empPassword}
                     onChange={(e) => setEmpPassword(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-mono text-xs"
@@ -679,22 +618,8 @@ export const EmployeeManagementView: React.FC<EmployeeManagementViewProps> = ({
                             </span>
                             <span className="text-slate-400">/</span>
                             <span className="text-slate-600 dark:text-slate-300 font-bold">
-                              {showPasswords[emp.id] ? (emp.password || '123456') : '••••••'}
+                              {emp.hasPassword ? 'Password set' : 'Reset required'}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setShowPasswords((prev) => ({ ...prev, [emp.id]: !prev[emp.id] }))
-                              }
-                              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                              title={showPasswords[emp.id] ? 'Hide password' : 'Show password'}
-                            >
-                              {showPasswords[emp.id] ? (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" />
-                              )}
-                            </button>
                           </div>
                         </td>
                         <td className="py-3 px-4 text-slate-700 dark:text-slate-300">

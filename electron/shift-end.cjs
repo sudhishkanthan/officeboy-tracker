@@ -26,7 +26,7 @@ function shutdownQueue(directory, post) {
       if (!['https:', 'http:'].includes(url.protocol) || url.hostname === 'firebase.google.com') return;
       const event = {
         employeeId: data.employeeId, sessionStartedAt: data.sessionStartedAt,
-        reason: 'shutdown', endedAt, activeSeconds: data.activeSeconds,
+        reason: 'shutdown', shiftToken: data.shutdownToken, endedAt, activeSeconds: data.activeSeconds,
         idleSeconds: data.idleSeconds, breakSeconds: data.breakSeconds, lanInput: data.lanInput,
       };
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

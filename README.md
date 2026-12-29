@@ -8,6 +8,16 @@
 
 ## 1. Direct Admin-to-Computer Architecture (Section 18)
 
+### Phase 2 rollout
+
+Upgrade the host and desktop clients together after shifts close and pending shutdown records have been delivered. Keep a protected full backup first. Older clients lack the shift credentials required for status and shutdown requests. Use an isolated network or a trusted HTTPS endpoint. The built-in HTTP listener does not provide transport encryption.
+
+- On first startup, employee passwords and PINs move to salted scrypt verifiers outside the dashboard database. Existing custom credentials continue to work. The old shared value `123456` is retired for both. Employees without a working credential need a reset under My Team → Edit. New passwords require 12–256 characters. PINs require 4–6 digits and a selected employee identity.
+- Saved profiles remember account details only. Passwords and PINs cannot be revealed. LAN sessions use a separate shutdown credential for queued end events. Signing in starts a new connection. Updating credentials invalidates the previous shift credentials.
+- Super Admin controls administrators, device lifecycle, organization settings, screen monitoring, database export, restore, reset and shift resume. HR Managers and Super Admins can manage employee records, departments, teams, categories and attendance corrections. Team Leads and Auditors retain dashboard and reporting access. Dashboard reads are organization-wide.
+- Manual JSON restore preserves current credentials for matching employees. Set new credentials for restored employees who no longer have an account. Full offline recovery also restores sensitive verifier and session material. Restrict access to archives and rotate credentials after offline recovery.
+- For remote login enable Firebase Authentication email/password, provision and verify each employee email, and match it to an active employee membership in that company. LAN passwords do not provision Firebase users. Do not rely on client-side checks to enforce Firestore permissions. Verify deployed rules for tenant membership, administrator writes, monitoring and session ownership before remote use. This change does not deploy rules or migrate existing cloud data. Workspace snapshot writes now use organization-prefixed document IDs. Review old documents for sensitive fields, remove old plaintext credentials and rotate exposed passwords. Inspect older local backups and browser profiles separately.
+
 ### Admin Access
 - Dedicated administrator sign-in using **username and password** (`POST /api/auth/login`).
 - Passwords are salted and hashed using `crypto.scryptSync` and verified via constant-time `crypto.timingSafeEqual`.

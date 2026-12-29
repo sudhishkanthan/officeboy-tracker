@@ -98,6 +98,8 @@ export interface Team {
 }
 
 export interface Employee {
+  hasPassword?: boolean;
+  hasPin?: boolean;
   id: string;
   organizationId: string;
   employeeCode: string;

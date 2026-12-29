@@ -1,7 +1,8 @@
+import { protectEmployees, type EmployeeCredential } from './employee-auth.ts';
 import { archives, atomicWrite, checkpoint, digest, snapshots } from './durable-json.ts';
 import fs from 'fs';
 import path from 'path';
-import crypto from 'crypto';
+export { hashPassword, verifyPassword } from './password.ts';
 import type {
   DatabaseState,
   Organization,
@@ -32,21 +33,12 @@ export interface PersistentStorePayload {
   db: DatabaseState;
   credentials: StoredAdminCredential[];
   deviceCredentials: StoredDeviceCredential[];
+  employeeCredentials?: EmployeeCredential[];
 }
 
-export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
-  const usedSalt = salt || crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, usedSalt, 64).toString('hex');
-  return { hash, salt: usedSalt };
-}
-
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  try {
-    const computed = crypto.scryptSync(password, salt, 64).toString('hex');
-    return crypto.timingSafeEqual(Buffer.from(computed, 'hex'), Buffer.from(hash, 'hex'));
-  } catch {
-    return false;
-  }
+export function dashboardState(db: DatabaseState) {
+  const {hostSecurityCode, licenseKey, ...organization} = db.organization;
+  return {...db, organization, monitoringSessions:db.monitoringSessions.map(({lastFrameDataUrl,...s})=>s)};
 }
 
 export function createBaseOrganization(): Organization {
@@ -170,6 +162,11 @@ export function parseStore(raw: string, file: string): PersistentStorePayload {
     item.db.monitoringSessions, item.db.reportExports, item.db.auditLogs]) {
     if (!Array.isArray(rows)) throw new Error('Incomplete database collections at ' + file);
   }
+  if (item.employeeCredentials !== undefined && (!Array.isArray(item.employeeCredentials) ||
+      item.employeeCredentials.some(c => !c?.employeeId || typeof c.sessionKey !== 'string' ||
+        [c.password,c.pin].some(v => v && (!v.salt || !v.hash))))) {
+    throw new Error('Invalid employee credential records');
+  }
   if (item.deviceCredentials !== undefined && !Array.isArray(item.deviceCredentials)) {
     throw new Error('Invalid device credentials collection');
   }
@@ -246,9 +243,7 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
       if (!e.username) {
         e.username = e.name ? e.name.toLowerCase().replace(/\s+/g, '.') : e.employeeCode.toLowerCase();
       }
-      if (!e.password) {
-        e.password = '123456';
-      }
+
       if (e.currentStatus !== 'Offline') {
         e.currentStatus = 'Offline';
       }
@@ -263,6 +258,7 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
     }
 
     delete (parsed as PersistentStorePayload & { sessions?: unknown }).sessions;
+    if (protectEmployees(parsed)) saveDatabaseToDiskSync(parsed);
     return parsed;
   } catch (err) {
     console.error('Database startup stopped. Preserve all database files and review recovery copies.', err);
@@ -303,12 +299,14 @@ export function checkpointDatabase() {
   const raw = currentPrimary();
   const valid = parseStore(raw, DB_PATH);
   delete (valid as PersistentStorePayload & { sessions?: unknown }).sessions;
+  protectEmployees(valid);
   checkpoint(DB_PATH, JSON.stringify(cleanPayloadForDisk(valid)));
   lastCheckpoint = Date.now();
 }
 
 // One ordered writer. Do not acknowledge a pending timer as a successful save.
 export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
+  protectEmployees(payload);
   const raw = JSON.stringify(cleanPayloadForDisk(payload));
   const next = digest(raw);
   currentPrimary();

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { archive, archives, backupDir, digest, readSnapshot } from './durable-json.ts';
@@ -8,7 +9,9 @@ import type { DatabaseState } from '../types.ts';
 const format = 'office-boy-workspace-v1';
 
 export function manualBackup(store: PersistentStorePayload) {
-  const payload = JSON.stringify(cleanPayloadForDisk(store).db);
+  const {organization, ...db} = cleanPayloadForDisk(store).db;
+  const {hostSecurityCode, licenseKey, ...settings} = organization;
+  const payload = JSON.stringify({...db, organization:settings});
   return {format, checksum:digest(payload), payload};
 }
 
@@ -38,8 +41,8 @@ export function saveArchive(kind: 'daily' | 'safety', now = Date.now()) {
       } catch { /* Keep a damaged copy for inspection and write a replacement. */ }
     }
   }
-  const {db, credentials, deviceCredentials = []} = state;
-  const payload = JSON.stringify(cleanPayloadForDisk({db, credentials, deviceCredentials}));
+  const {db, credentials, deviceCredentials = [], employeeCredentials} = state;
+  const payload = JSON.stringify(cleanPayloadForDisk({db, credentials, deviceCredentials, employeeCredentials}));
   return archive(DB_PATH, payload, kind, day, now, org.id);
 }
 
@@ -73,14 +76,11 @@ export function prepareRestore(current: PersistentStorePayload, input: unknown):
         [row.activeSeconds,row.idleSeconds,row.breakSeconds].some(n => !Number.isFinite(n) || n < 0))
       throw new Error('Invalid attendance data');
   }
-  const employees = new Map(current.db.employees.map(e => [e.id,e]));
+
   for (const e of db.employees) {
     if (typeof e.employeeCode !== 'string' || !e.employeeCode.trim() || typeof e.name !== 'string') throw new Error('Invalid employee');
-    const existing = employees.get(e.id);
-    if (existing) {
-      e.password = existing.password;
-      e.pin = existing.pin;
-    }
+    delete e.password;
+    delete e.pin;
     e.currentStatus = 'Offline';
     e.lastSyncAt = null;
   }
@@ -109,5 +109,12 @@ export function prepareRestore(current: PersistentStorePayload, input: unknown):
   db.adminUsers = current.db.adminUsers;
   db.auditLogs = [...current.db.auditLogs];
   const restored = new Set(db.devices.map(d => d.id));
-  return {db, credentials:current.credentials, deviceCredentials:current.deviceCredentials.filter(c => restored.has(c.deviceId))};
+  const roster = new Set(db.employees.map(e => e.id));
+  return {
+    db,
+    employeeCredentials: current.employeeCredentials?.filter(c => roster.has(c.employeeId))
+      .map(c => ({...c, sessionKey:randomBytes(32).toString('hex')})),
+    credentials: current.credentials,
+    deviceCredentials: current.deviceCredentials.filter(c => restored.has(c.deviceId)),
+  };
 }

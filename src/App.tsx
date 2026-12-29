@@ -66,7 +66,7 @@ import { EmployeeDayReportCard } from './components/EmployeeDayReportCard';
 import { FirebaseConfigModal } from './components/FirebaseConfigModal';
 import {
   isFirebaseConfigured,
-  syncDatabaseToFirebase,
+  syncDatabaseToFirebase, signOutFirebase,
   syncCompanyToFirebase,
   addCompanyMemberToFirebase,
   removeCompanyMemberFromFirebase,
@@ -173,7 +173,8 @@ export default function App() {
   // Active Employee Session (for Employee Mode - sticky device binding)
   const [employeeSession, setEmployeeSession] = useState<EmployeeSessionData | null>(() => {
     if (isExplicitlyLoggedOut || !isSessionStartedInCurrentInstance) return null;
-    const saved = localStorage.getItem('obt_employee_session');
+    localStorage.removeItem('obt_employee_session');
+    const saved = sessionStorage.getItem('obt_employee_session');
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -341,7 +342,7 @@ export default function App() {
 
       // 3. Fallback to /api/lan/info
       try {
-        const res = await fetchWithTimeout('/api/lan/info', {}, 1500);
+        const res = await fetchWithTimeout('/api/lan/info', {headers:{Authorization:'Bearer ' + (sessionStorage.getItem('obt_selfhosted_token') || '')}}, 1500);
         if (res.ok) {
           const info = await res.json();
           if (info && info.companyCode && info.companyCode !== 'SWOR-6156' && info.companyName !== 'SRA') {
@@ -459,10 +460,11 @@ export default function App() {
   }, [employeeServerUrl, discoveredHosts, db?.organization?.name]);
 
   const handleEmployeeLogout = useCallback(() => {
+    void signOutFirebase().catch(() => {});
     sessionStorage.removeItem('obt_session_authenticated_date');
     sessionStorage.removeItem('obt_session_active_confirmed');
     localStorage.setItem('obt_logged_out', 'true');
-    localStorage.removeItem('obt_employee_session');
+    sessionStorage.removeItem('obt_employee_session');
     sessionStorage.removeItem('obt_device_bound_admin');
     setEmployeeSession(null);
     setShowQuickLogin(false);
@@ -562,7 +564,7 @@ export default function App() {
       setDb(data.db);
 
       // Auto-sync company & admin to Firebase Cloud on bootstrap
-      if (data.db?.organization?.companyCode) {
+      if (data.currentAdmin?.role === 'SUPER_ADMIN' && data.db?.organization?.companyCode) {
         syncCompanyToFirebase({
           companyCode: data.db.organization.companyCode,
           companyName: data.db.organization.name,
@@ -687,7 +689,7 @@ export default function App() {
   const syncing = useRef(false);
   // Realtime Google Firebase 2-Way Cloud Sync (Background Sync Loop)
   useEffect(() => {
-    if (!db || !authToken || !isFirebaseConfigured()) return;
+    if (!db || !authToken || currentAdmin?.role !== 'SUPER_ADMIN' || !isFirebaseConfigured()) return;
 
     let isMounted = true;
     const syncToCloud = async () => {
@@ -719,7 +721,7 @@ export default function App() {
       clearTimeout(debounceTimer);
       clearInterval(intervalTimer);
     };
-  }, [db?.organization?.id, db?.employees?.length, db?.timesheets?.length, authToken]);
+  }, [db?.organization?.id, db?.employees?.length, db?.timesheets?.length, authToken, currentAdmin?.role]);
 
   // Keep live employees ref so Firebase snapshot listeners never drop newly loaded/added staff
   const employeesRef = useRef<Employee[]>([]);
@@ -730,6 +732,7 @@ export default function App() {
     const compCode = db?.organization?.companyCode?.trim().toUpperCase();
     if (!authToken || !compCode || !isFirebaseConfigured()) return;
     let disposed = false;
+    if (currentAdmin?.role !== 'SUPER_ADMIN' && currentAdmin?.role !== 'HR_MANAGER') return;
     const delivered = new Map<string, string>();
     const pending = new Set<string>();
     const unsubscribe = subscribeToCompanySessions(compCode, async cloudSessions => {
@@ -770,7 +773,7 @@ export default function App() {
       disposed = true;
       unsubscribe();
     };
-  }, [authToken, db?.organization?.companyCode, db?.employees.length]);
+  }, [authToken, db?.organization?.companyCode, db?.employees.length, currentAdmin?.role]);
 
   // Client-side 15s watchdog sweep: show disconnected devices without changing attendance
   useEffect(() => {
@@ -831,6 +834,7 @@ export default function App() {
   }, [authToken, db?.organization?.companyCode]);
 
   const handleManualCloudSync = async () => {
+    if (currentAdmin?.role !== 'SUPER_ADMIN') throw new Error('Super administrator required.');
     if (!db || syncing.current) return;
     syncing.current = true;
     setCloudSyncStatus('syncing');
@@ -882,7 +886,7 @@ export default function App() {
     localStorage.setItem('obt_logged_out', 'true');
     sessionStorage.removeItem('obt_selfhosted_token');
     sessionStorage.removeItem('obt_device_bound_admin');
-    localStorage.removeItem('obt_employee_session');
+    sessionStorage.removeItem('obt_employee_session');
     setAuthToken('');
     setCurrentAdmin(null);
     setEmployeeSession(null);
@@ -904,7 +908,7 @@ export default function App() {
     setDb(data.db || data);
 
     // Immediately Sync Authorized Member to Firebase Cloud
-    if (payload.email) {
+    if (payload.email && !payload.isArchived && (!payload.employmentStatus || payload.employmentStatus === 'Active')) {
       const compCode = data.db?.organization?.companyCode || db?.organization?.companyCode;
       const compName = data.db?.organization?.name || db?.organization?.name || 'Office Boy Workspace';
       if (compCode) {
@@ -913,9 +917,9 @@ export default function App() {
           companyName: compName,
           email: payload.email.trim().toLowerCase(),
           username: payload.username || payload.name?.toLowerCase().replace(/\s+/g, '.'),
-          password: payload.password || '123456',
+
           name: payload.name || 'Team Member',
-          employeeCode: payload.employeeCode || data.employee?.employeeCode,
+          employeeCode: data.db?.employees?.[0]?.employeeCode || payload.employeeCode,
           designation: payload.designation || 'Staff Member',
           departmentName: payload.departmentId || 'Operations',
           role: 'employee',
@@ -943,10 +947,19 @@ export default function App() {
 
     const targetEmp = (db?.employees || []).find((e) => e.id === id);
     if ((updates.email || targetEmp?.email) && db?.organization?.companyCode) {
+      const employee = updated.employees.find((e: Employee) => e.id === id);
+      const email = (updates.email || targetEmp?.email || '').trim().toLowerCase();
+      if (targetEmp?.email && targetEmp.email.toLowerCase() !== email) {
+        await removeCompanyMemberFromFirebase(db.organization.companyCode, targetEmp.email);
+      }
+      if (employee?.isArchived || employee?.employmentStatus !== 'Active') {
+        await removeCompanyMemberFromFirebase(db.organization.companyCode, email);
+        return;
+      }
       addCompanyMemberToFirebase({
         companyCode: db.organization.companyCode,
         companyName: db.organization.name,
-        email: (updates.email || targetEmp?.email || '').trim().toLowerCase(),
+        email,
         name: updates.name || targetEmp?.name,
         employeeCode: updates.employeeCode || targetEmp?.employeeCode,
         designation: updates.designation || targetEmp?.designation,
@@ -979,6 +992,7 @@ export default function App() {
       console.warn('[Monitoring Session API Notice]', err);
     }
 
+    if (!data?.session) return;
     // Also dispatch Cloud Monitoring Request for remote/cross-network employees!
     const targetEmp = (db?.employees || []).find(
       (e) =>
@@ -1018,6 +1032,7 @@ export default function App() {
       if (updated) setDb(updated);
     } catch (err) {
       console.warn('[Stop Monitoring Session API Notice]', err);
+      return;
     }
 
     // Cancel Cloud Monitoring Request for remote/cross-network employees!
@@ -1301,6 +1316,7 @@ export default function App() {
           setLoading(true);
           setAuthToken(token);
           setCurrentAdmin(adminUser);
+          sessionStorage.removeItem('obt_employee_session');
           setEmployeeSession(null);
           setShowQuickLogin(false);
           const ok = await loadBootstrap(token);
@@ -1311,8 +1327,13 @@ export default function App() {
           sessionStorage.setItem('obt_session_authenticated_date', today);
           sessionStorage.setItem('obt_session_active_confirmed', 'true');
           localStorage.removeItem('obt_logged_out');
+          sessionStorage.removeItem('obt_selfhosted_token');
+          sessionStorage.removeItem('obt_device_bound_admin');
+          setAuthToken('');
+          setCurrentAdmin(null);
+          setDb(null);
           setEmployeeSession(sessionData);
-          localStorage.setItem('obt_employee_session', JSON.stringify(sessionData));
+          sessionStorage.setItem('obt_employee_session', JSON.stringify(sessionData));
           setShowQuickLogin(false);
           if (window.electronAPI?.setWidgetMode) {
             await window.electronAPI.setWidgetMode(true);
@@ -1394,7 +1415,7 @@ export default function App() {
 
           {/* 11 Navigation Items (Icon-Above-Label in Compact Mode, Side-by-Side in Expanded Mode) */}
           <nav className="py-3 px-2 space-y-1 overflow-y-auto max-h-[calc(100vh-130px)]">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.filter(item => item.id !== 'screen_monitoring' || currentAdmin?.role === 'SUPER_ADMIN').map((item) => {
               const Icon = item.icon;
               const isActive = activeNav === item.id;
               return (
@@ -1651,7 +1672,7 @@ export default function App() {
             />
           )}
 
-          {db && activeNav === 'screen_monitoring' && (
+          {db && currentAdmin?.role === 'SUPER_ADMIN' && activeNav === 'screen_monitoring' && (
             <ScreenMonitoringView
               db={db}
               onStartMonitoringSession={handleStartMonitoringSession}

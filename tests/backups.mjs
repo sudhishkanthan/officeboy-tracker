@@ -17,6 +17,8 @@ try {
   process.env.APPDATA = path.join(root,'profile');
   const db = await import('../src/server/store.ts');
   const backups = await import('../src/server/backups.ts');
+  assert.equal(path.dirname(db.DB_PATH),root);
+  const {protectEmployees,employeeLogin}=await import('../src/server/employee-auth.ts');
   const store = db.loadDatabaseFromDisk();
   const org = store.db.organization.id;
   const now = Date.parse('2026-01-01T18:29:59Z');
@@ -25,7 +27,7 @@ try {
   const admin = {id:'owner',name:'Admin',username:'owner',role:'SUPER_ADMIN',isActive:true};
   store.db.adminUsers.push(admin);
   store.credentials.push({adminId:'owner',passwordHash:'fixture',passwordSalt:'test'});
-  store.db.employees.push({id:'e',organizationId:org,employeeCode:'E1',name:'Original',currentStatus:'Active'});
+  store.db.employees.push({id:'e',organizationId:org,employeeCode:'E1',name:'Original',employmentStatus:'Active',currentStatus:'Active'});
   store.db.monitoringSessions.push({id:'m',status:'Active',lastFrameDataUrl:'secret-frame'});
   db.saveDatabaseToDisk(store);
   const first = backups.saveArchive('daily',now);
@@ -52,7 +54,7 @@ try {
   const routes=new Map();
   const register=(url,...handlers)=>routes.set(url,handlers);
   let revoked=0, failed=false;
-  const env={...backups,store,crypto,businessDate,app:{post:register,get:register},
+  const env={...backups,protectEmployees,store,crypto,businessDate,app:{post:register,get:register},
     requireAdminAuth:(_req,_res,next)=>next(),revokeSessions(){revoked++},
     saveDatabaseToDisk(data){if(failed) throw new Error('simulated write failure');db.saveDatabaseToDisk(data)},
     activeLanSessions:new Map(),pendingGoogleAuthSessions:new Map(),activeAgentSockets:new Map(),
@@ -108,7 +110,8 @@ try {
   const restored=current();
   assert.equal(restored.db.employees[0].name,'Original');
   assert.equal(restored.db.employees[0].currentStatus,'Offline');
-  assert.equal(restored.db.employees[0].password,'current-password');
+  assert.equal(restored.db.employees[0].password,undefined);
+  assert(employeeLogin(restored,{employeeId:'e',password:'current-password'}));
   assert.equal(restored.db.adminUsers[0].name,'Current owner');
   assert.equal(restored.db.monitoringSessions[0].status,'Ended');
   assert.equal(restored.db.auditLogs[0].action,'DATABASE_RESTORED');

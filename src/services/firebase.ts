@@ -6,6 +6,7 @@ import {
   collection,
   doc,
   setDoc,
+  deleteField,
   runTransaction,
   getDoc,
   getDocs,
@@ -22,6 +23,7 @@ import {
   Auth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithEmailAndPassword, inMemoryPersistence, setPersistence,
   signOut,
   onAuthStateChanged,
   type User,
@@ -289,29 +291,6 @@ export async function submitFirebaseInviteRequest(
     const reqDoc = doc(fb.db, 'invite_requests', id);
     await setDoc(reqDoc, req);
 
-    // Auto-register in Firebase employees collection so admin and peers see it live
-    const empDoc = doc(fb.db, 'employees', id);
-    await setDoc(
-      empDoc,
-      {
-        id,
-        organizationId: 'org_main',
-        employeeCode,
-        name: req.displayName,
-        email: req.email,
-        departmentId: 'dept_operations',
-        departmentName: 'Operations',
-        designation: 'Staff Member',
-        employmentStatus: 'Active',
-        currentStatus: 'Active',
-        avatarColor: '#15437E',
-        isDemoRecord: false,
-        lastSyncAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
   }
 
   return req;
@@ -343,12 +322,14 @@ export function subscribeToFirebaseInviteRequests(
 // Subscribe to real-time employee roster
 export function subscribeToFirebaseEmployees(
   onEmployees: (employees: Employee[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  organizationId?: string
 ): () => void {
   const fb = getFirebaseFirestore();
   if (!fb) return () => { };
 
-  const colRef = collection(fb.db, 'employees');
+  if (!organizationId) return () => {};
+  const colRef = query(collection(fb.db, 'employees'), where('organizationId','==',organizationId));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -452,33 +433,38 @@ export async function syncDatabaseToFirebase(dbState: DatabaseState): Promise<vo
   const fb = getFirebaseFirestore();
   if (!fb) throw new Error('Firebase is not configured.');
 
+  const scope = dbState.organization.id;
+  if (!scope) throw new Error('Missing workspace identity');
+  const scoped = (id: string) => scope + '_' + id;
   // Sync Organization
   if (dbState.organization) {
-    await setDoc(doc(fb.db, 'organization', dbState.organization.id), dbState.organization);
+    const {hostSecurityCode, licenseKey, ...organization} = dbState.organization;
+    await setDoc(doc(fb.db, 'organization', dbState.organization.id), organization);
   }
 
   // Sync Employees
   for (const emp of dbState.employees) {
-    await setDoc(doc(fb.db, 'employees', emp.id), emp, { merge: true });
+    const {password, pin, ...profile} = emp;
+    await setDoc(doc(fb.db, 'employees', scoped(emp.id)), {...profile,password:deleteField(),pin:deleteField()}, { merge: true });
   }
 
   // Sync Departments
   for (const dept of dbState.departments) {
-    await setDoc(doc(fb.db, 'departments', dept.id), dept, { merge: true });
+    await setDoc(doc(fb.db, 'departments', scoped(dept.id)), dept, { merge: true });
   }
 
   // Sync Devices
   for (const dev of dbState.devices) {
-    await setDoc(doc(fb.db, 'devices', dev.id), dev, { merge: true });
+    await setDoc(doc(fb.db, 'devices', scoped(dev.id)), dev, { merge: true });
   }
 
   // Sync Timesheets
   for (const ts of dbState.timesheets) {
-    await setDoc(doc(fb.db, 'timesheets', ts.id), ts, { merge: true });
+    await setDoc(doc(fb.db, 'timesheets', scoped(ts.id)), {...ts,organizationId:dbState.organization.id}, { merge: true });
   }
 
   // Store metadata
-  await setDoc(doc(fb.db, '_system_meta', 'latest_sync'), {
+  await setDoc(doc(fb.db, '_system_meta', scoped('latest_sync')), {
     syncedAt: new Date().toISOString(),
     employeeCount: dbState.employees.length,
     deviceCount: dbState.devices.length,
@@ -487,15 +473,16 @@ export async function syncDatabaseToFirebase(dbState: DatabaseState): Promise<vo
 }
 
 // Pull Database Snapshot from Firebase
-export async function pullDatabaseFromFirebase(): Promise<Partial<DatabaseState> | null> {
+export async function pullDatabaseFromFirebase(organizationId?: string): Promise<Partial<DatabaseState> | null> {
   const fb = getFirebaseFirestore();
   if (!fb) return null;
 
-  const employeesSnap = await getDocs(collection(fb.db, 'employees'));
+  if (!organizationId) return null;
+  const employeesSnap = await getDocs(query(collection(fb.db, 'employees'),where('organizationId','==',organizationId)));
   const employees: Employee[] = [];
   employeesSnap.forEach((d) => employees.push(d.data() as Employee));
 
-  const timesheetsSnap = await getDocs(collection(fb.db, 'timesheets'));
+  const timesheetsSnap = await getDocs(query(collection(fb.db, 'timesheets'),where('organizationId','==',organizationId)));
   const timesheets: Timesheet[] = [];
   timesheetsSnap.forEach((d) => timesheets.push(d.data() as Timesheet));
 
@@ -567,7 +554,7 @@ export async function syncCompanyToFirebase(data: {
       companyName: data.companyName.trim(),
       adminEmail: cleanEmail,
       adminName: data.adminName || 'Administrator',
-      licenseKey: data.licenseKey || '',
+      licenseKey: deleteField(),
       licenseTier: data.licenseTier || 'ENTERPRISE',
       isHostConfigured: true,
       updatedAt: now,
@@ -633,7 +620,7 @@ export async function addCompanyMemberToFirebase(member: {
     companyName: member.companyName || 'Office Boy Workspace',
     email: cleanEmail,
     username: (member.username || cleanEmail.split('@')[0]).toLowerCase(),
-    password: member.password || '123456',
+
     name: member.name || cleanEmail.split('@')[0],
     employeeCode: empCode,
     designation: member.designation || 'Staff Member',
@@ -646,11 +633,11 @@ export async function addCompanyMemberToFirebase(member: {
   };
 
   // 1. Save to company_members collection
-  await setDoc(doc(fb.db, 'company_members', id), record, { merge: true });
+  await setDoc(doc(fb.db, 'company_members', id), {...record,password:deleteField(),pin:deleteField()}, { merge: true });
 
   // 2. Also register in employees collection for live roster view
   await setDoc(
-    doc(fb.db, 'employees', empCode),
+    doc(fb.db, 'employees', code + '_' + empCode),
     {
       id: empCode,
       organizationId: code,
@@ -689,7 +676,7 @@ export async function removeCompanyMemberFromFirebase(
 
   const id = `${code}_${cleanEmail}`;
   const memberRef = doc(fb.db, 'company_members', id);
-  await setDoc(memberRef, { status: 'Archived', updatedAt: new Date().toISOString() }, { merge: true });
+  await setDoc(memberRef, { password:deleteField(),pin:deleteField(),status: 'Archived', updatedAt: new Date().toISOString() }, { merge: true });
 }
 
 /**
@@ -766,62 +753,23 @@ export async function authenticateEmployeeViaFirebase(
   const identifier = (usernameOrEmail || '').trim().toLowerCase();
   const inputPass = (password || '').trim();
 
-  if (!code || !identifier) {
-    return { success: false, error: 'Company Code and Username or Email are required.' };
+  const client = getFirebaseAuth();
+  if (!client || !code || !identifier.includes('@') || !inputPass) {
+    return {success:false,error:'Remote sign-in requires your verified Firebase email and password.'};
   }
-
   try {
-    // 1. Verify company exists in Firebase Cloud
-    const comp = await getCompanyByCode(code);
-    if (!comp) {
-      return {
-        success: false,
-        error: `Company Code "${code}" is not registered in Firebase Cloud. Please check the code with your administrator.`,
-      };
-    }
-
-    // 2. Query company_members for this company
-    const colRef = collection(fb.db, 'company_members');
-    const q = query(colRef, where('companyCode', '==', code));
-    const snap = await getDocs(q);
-
-    let matchedMember: CompanyMemberCloudRecord | null = null;
-    snap.forEach((d) => {
-      const data = d.data() as CompanyMemberCloudRecord;
-      if (data && data.status !== 'Archived') {
-        const em = (data.email || '').toLowerCase();
-        const un = (data.username || '').toLowerCase();
-        const ec = (data.employeeCode || '').toLowerCase();
-        const nm = (data.name || '').toLowerCase();
-        if (em === identifier || un === identifier || ec === identifier || nm === identifier) {
-          matchedMember = data;
-        }
-      }
-    });
-
-    if (!matchedMember) {
-      return {
-        success: false,
-        error: `User "${usernameOrEmail}" is not found under company "${comp.companyName}" (${code}) in Firebase Cloud.`,
-      };
-    }
-
-    // 3. Password Verification (if configured on member record)
-    const validMember = matchedMember as CompanyMemberCloudRecord;
-    if (validMember.password && inputPass) {
-      if (validMember.password.trim() !== inputPass) {
-        return { success: false, error: 'Incorrect password for this employee account.' };
-      }
-    }
-
-    return {
-      success: true,
-      member: validMember,
-      company: comp,
-    };
-  } catch (err: any) {
-    console.error('[Firebase Cloud Login Error]:', err);
-    return { success: false, error: err.message || 'Firebase Cloud connection failed.' };
+    await setPersistence(client.auth, inMemoryPersistence);
+    const {user} = await signInWithEmailAndPassword(client.auth, identifier, inputPass);
+    if (!user.emailVerified || user.email?.toLowerCase() !== identifier) throw new Error('Unverified identity');
+    const snapshot = await getDoc(doc(fb.db, 'company_members', code + '_' + identifier));
+    const member = snapshot.data() as CompanyMemberCloudRecord | undefined;
+    if (!member || member.companyCode !== code || member.email?.toLowerCase() !== identifier ||
+        member.status !== 'Active' || member.role !== 'employee') throw new Error('No active membership');
+    delete member.password;
+    return {success:true,member};
+  } catch {
+    await signOut(client.auth).catch(() => {});
+    return {success:false,error:'Remote sign-in failed. Check your verified email, Firebase password and company membership.'};
   }
 }
 

@@ -66,7 +66,6 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const [newPinValue, setNewPinValue] = useState('');
   const [pinModalError, setPinModalError] = useState<string | null>(null);
   const [pinSaving, setPinSaving] = useState(false);
-  const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
 
   // Delete Employee Confirmation Modal
   const [deleteConfirmEmp, setDeleteConfirmEmp] = useState<Employee | null>(null);
@@ -77,7 +76,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const [formEmail, setFormEmail] = useState('');
   const [formCode, setFormCode] = useState('');
   const [formUsername, setFormUsername] = useState('');
-  const [formPassword, setFormPassword] = useState('123456');
+  const [formPassword, setFormPassword] = useState('');
   const [showFormPassword, setShowFormPassword] = useState(false);
   const [formPin, setFormPin] = useState('');
   const [formDesignation, setFormDesignation] = useState('Tax Associate');
@@ -85,16 +84,6 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
   const [formTeamId, setFormTeamId] = useState(db.teams[0]?.id || '');
   const [formDeviceHostname, setFormDeviceHostname] = useState('');
   const [formEmploymentStatus, setFormEmploymentStatus] = useState<EmploymentStatus>('Active');
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
-
-  const togglePasswordVisibility = (id: string) => {
-    setRevealedPasswords((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const togglePinVisibility = (id: string) => {
-    setRevealedPins((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const openAddModal = () => {
@@ -104,7 +93,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     setFormEmail('');
     setFormCode(code);
     setFormUsername(code.toLowerCase());
-    setFormPassword('123456');
+    setFormPassword('');
     setShowFormPassword(false);
     setFormPin('');
     setFormDesignation('Senior Associate');
@@ -121,9 +110,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     setFormEmail(emp.email);
     setFormCode(emp.employeeCode);
     setFormUsername(emp.username || emp.employeeCode.toLowerCase());
-    setFormPassword(emp.password || '123456');
+    setFormPassword('');
     setShowFormPassword(false);
-    setFormPin(emp.pin || '');
+    setFormPin('');
     setFormDesignation(emp.designation);
     setFormDeptId(emp.departmentId);
     setFormTeamId(emp.teamId || '');
@@ -136,7 +125,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
     e.preventDefault();
     if (!formName.trim() || !formEmail.trim()) return;
     const trimmedUsername = formUsername.trim() || formCode.trim().toLowerCase();
-    const trimmedPassword = formPassword.trim() || '123456';
+    const trimmedPassword = formPassword.trim();
     const trimmedPin = formPin.trim() || null;
 
     if (editingEmp) {
@@ -144,8 +133,8 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
         name: formName.trim(),
         email: formEmail.trim(),
         username: trimmedUsername,
-        password: trimmedPassword,
-        pin: trimmedPin,
+        ...(trimmedPassword ? {password: trimmedPassword} : {}),
+        ...(trimmedPin ? {pin: trimmedPin} : {}),
         designation: formDesignation.trim(),
         teamId: formTeamId || null,
         employmentStatus: formEmploymentStatus,
@@ -164,6 +153,8 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
         createDeviceHostname: formDeviceHostname.trim(),
       });
     }
+    setFormPassword('');
+    setFormPin('');
     setIsAddOpen(false);
   };
 
@@ -190,8 +181,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
           e.name.toLowerCase().includes(q) ||
           e.email.toLowerCase().includes(q) ||
           e.employeeCode.toLowerCase().includes(q) ||
-          e.designation.toLowerCase().includes(q) ||
-          (e.pin && e.pin.includes(q))
+          e.designation.toLowerCase().includes(q)
         );
       }
       return true;
@@ -339,7 +329,7 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search ID, name, PIN, role..."
+            placeholder="Search ID, name, email, role..."
             className="w-full bg-transparent text-xs focus:outline-none text-slate-900 dark:text-white"
           />
         </div>
@@ -522,34 +512,22 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             {emp.username || emp.employeeCode.toLowerCase()}
                           </span>
                           <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500">
-                            <span>Pass: {revealedPasswords[emp.id] ? (emp.password || '123456') : '••••••'}</span>
-                            <button
-                              type="button"
-                              onClick={() => togglePasswordVisibility(emp.id)}
-                              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                              title={revealedPasswords[emp.id] ? 'Hide Password' : 'Show Password'}
-                            >
-                              {revealedPasswords[emp.id] ? (
-                                <EyeOff className="w-3 h-3" />
-                              ) : (
-                                <Eye className="w-3 h-3" />
-                              )}
-                            </button>
+                            {emp.hasPassword ? 'Password set' : 'Set password in Edit'}
                           </div>
                           <div className="flex items-center gap-1 text-[11px]">
-                            {emp.pin ? (
+                            {emp.hasPin ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setPinModalEmp(emp);
-                                  setNewPinValue(emp.pin || '');
+                                  setNewPinValue('');
                                   setPinModalError(null);
                                 }}
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-mono font-bold hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer"
                                 title="Click to manage PIN"
                               >
                                 <Key className="w-2.5 h-2.5 text-[#15437E] dark:text-blue-400" />
-                                <span>PIN: {revealedPins[emp.id] ? emp.pin : '••••'}</span>
+                                <span>PIN set</span>
                               </button>
                             ) : (
                               <button
@@ -564,16 +542,6 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                               >
                                 <Key className="w-2.5 h-2.5" />
                                 <span>+ Set PIN</span>
-                              </button>
-                            )}
-                            {emp.pin && (
-                              <button
-                                type="button"
-                                onClick={() => togglePinVisibility(emp.id)}
-                                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer p-0.5"
-                                title={revealedPins[emp.id] ? 'Hide PIN' : 'Reveal PIN'}
-                              >
-                                {revealedPins[emp.id] ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                               </button>
                             )}
                           </div>
@@ -645,11 +613,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                             type="button"
                             onClick={() => {
                               setPinModalEmp(emp);
-                              setNewPinValue(emp.pin || '');
+                              setNewPinValue('');
                               setPinModalError(null);
                             }}
                             className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
-                            title={emp.pin ? 'Update or Delete PIN' : 'Allocate PIN'}
+                            title={emp.hasPin ? 'Update or Delete PIN' : 'Allocate PIN'}
                           >
                             <Key className="w-3.5 h-3.5" />
                           </button>
@@ -841,15 +809,15 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Login Password *
+                      {editingEmp ? 'New password (leave blank to keep)' : 'Login password *'}
                     </label>
                     <div className="relative">
                       <input
                         type={showFormPassword ? 'text' : 'password'}
-                        required
+                        required={!editingEmp} minLength={12} maxLength={256}
                         value={formPassword}
                         onChange={(e) => setFormPassword(e.target.value)}
-                        placeholder="••••••"
+                        placeholder="At least 12 characters"
                         className="w-full px-3 py-2 pr-9 font-mono text-xs border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                       />
                       <button
@@ -872,11 +840,11 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                     Quick Access PIN (4–6 digits, allocated by Admin)
                   </label>
                   <input
-                    type="text"
+                    type="password" minLength={4}
                     maxLength={6}
                     value={formPin}
                     onChange={(e) => setFormPin(e.target.value.replace(/\D/g, ''))}
-                    placeholder="e.g. 1234 (optional, for fast 1-click workspace unlock)"
+                    placeholder="Optional, leave blank to keep existing PIN"
                     className="w-full px-3 py-2 font-mono text-xs border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
@@ -1025,33 +993,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                       </strong>
                     </div>
                     <div>
-                      <span className="text-slate-500">Password: </span>
-                      <strong className="text-slate-900 dark:text-slate-100 font-bold">
-                        {revealedPasswords[selectedDetailEmp.id]
-                          ? selectedDetailEmp.password || '123456'
-                          : '••••••'}
-                      </strong>
+                      {selectedDetailEmp.hasPassword ? 'Password set' : 'Password required'}
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => togglePasswordVisibility(selectedDetailEmp.id)}
-                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100/60 dark:hover:bg-blue-900/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  title={revealedPasswords[selectedDetailEmp.id] ? 'Hide password' : 'Show password'}
-                >
-                  {revealedPasswords[selectedDetailEmp.id] ? (
-                    <>
-                      <EyeOff className="w-3.5 h-3.5" />
-                      <span>Hide</span>
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Reveal</span>
-                    </>
-                  )}
-                </button>
               </div>
 
               <div>
@@ -1111,9 +1056,9 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
             <div className="space-y-3 text-xs">
               <div>
                 <span className="text-[11px] text-slate-500 block mb-1">Current Status:</span>
-                {pinModalEmp.pin ? (
+                {pinModalEmp.hasPin ? (
                   <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-xs">
-                    <span>Allocated PIN: {pinModalEmp.pin}</span>
+                    <span>PIN set</span>
                   </div>
                 ) : (
                   <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 text-xs">
@@ -1124,10 +1069,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {pinModalEmp.pin ? 'Change / Update PIN (4–6 digits)' : 'Allocate New PIN (4–6 digits)'}
+                  {pinModalEmp.hasPin ? 'Change / Update PIN (4–6 digits)' : 'Allocate New PIN (4–6 digits)'}
                 </label>
                 <input
-                  type="text"
+                  type="password"
                   maxLength={6}
                   value={newPinValue}
                   onChange={(e) => {
@@ -1163,10 +1108,10 @@ export const MyTeamView: React.FC<MyTeamViewProps> = ({
                   className="flex-1 py-2 px-3 rounded-xl bg-[#15437E] hover:bg-[#0F3466] text-white font-bold text-xs uppercase tracking-wider cursor-pointer shadow-xs transition-colors flex items-center justify-center gap-1.5"
                 >
                   <Key className="w-3.5 h-3.5 text-[#FACC15]" />
-                  <span>{pinSaving ? 'Saving...' : pinModalEmp.pin ? 'Update PIN' : 'Save & Allocate'}</span>
+                  <span>{pinSaving ? 'Saving...' : pinModalEmp.hasPin ? 'Update PIN' : 'Save & Allocate'}</span>
                 </button>
 
-                {pinModalEmp.pin && (
+                {pinModalEmp.hasPin && (
                   <button
                     type="button"
                     disabled={pinSaving}

@@ -11,6 +11,8 @@ export interface SystemTelemetry {
 }
 
 export interface TrayStatusData {
+  shiftToken?: string;
+  shutdownToken?: string;
   lanInput?: { clicks: number; keys: number };
   sessionStartedAt?: string;
   activeSeconds?: number;

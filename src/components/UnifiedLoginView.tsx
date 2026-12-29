@@ -61,12 +61,11 @@ export const getSavedUserProfile = (): SavedUserProfile | null => {
       localStorage.removeItem(SAVED_PROFILE_KEY);
       return null;
     }
-    if (parsed.role === 'admin') {
-      delete parsed.password;
-      delete parsed.adminToken;
-      delete parsed.adminUser;
-      localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(parsed));
-    }
+    delete parsed.password;
+    delete parsed.adminToken;
+    delete parsed.adminUser;
+    delete parsed.employeeSession;
+    localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(parsed));
     return parsed;
   } catch {
     return null;
@@ -75,7 +74,12 @@ export const getSavedUserProfile = (): SavedUserProfile | null => {
 
 export const saveUserProfile = (profile: SavedUserProfile): void => {
   try {
-    localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(profile));
+    const safe = {...profile};
+    delete safe.password;
+    delete safe.adminToken;
+    delete safe.adminUser;
+    delete safe.employeeSession;
+    localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(safe));
   } catch (err) {
     console.warn('[Storage] Failed to save user profile:', err);
   }
@@ -193,6 +197,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   // Employee Sign In state
   const [empCompanyCode, setEmpCompanyCode] = useState(companyCodeInput || connectedCompany?.companyCode || '');
   const [empUsernameOrEmail, setEmpUsernameOrEmail] = useState('');
+  const [usePin, setUsePin] = useState(false);
   const [empPassword, setEmpPassword] = useState('');
   const [showEmpPassword, setShowEmpPassword] = useState(false);
   const [empLoginLoading, setEmpLoginLoading] = useState(false);
@@ -226,10 +231,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
 
   const [setupEmail, setSetupEmail] = useState('');
-
-  // One-Click "Get Started" auto sign-in loading state
-  const [autoStarting, setAutoStarting] = useState(false);
-  const [autoStartError, setAutoStartError] = useState<string | null>(null);
 
   // Candidate Server URLs for Local / LAN connectivity
   const getCandidateServerUrls = useCallback((): string[] => {
@@ -283,7 +284,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // ACTION: "Get Started" Auto-Sign In
+  // Prefill the selected account
   // -------------------------------------------------------------
   const handleGetStarted = async () => {
     if (!savedProfile) return;
@@ -293,121 +294,13 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       setViewMode('signin');
       return;
     }
-    setAutoStarting(true);
-    setAutoStartError(null);
-
-    const candidates = getCandidateServerUrls();
-    const realHostname = window.electronAPI?.getHostname
-      ? await window.electronAPI.getHostname().catch(() => '')
-      : '';
-    let loginDone = false;
-
-    for (const server of candidates) {
-      try {
-        if (savedProfile.role === 'employee') {
-          // Employee auto-sign in
-          const res = await fetchWithTimeout(`${server}/api/employee/lan-connect`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              companyCode: savedProfile.companyCode,
-              username: savedProfile.usernameOrEmail,
-              password: savedProfile.password || '123456',
-              hostname: realHostname,
-            }),
-          }, 3500);
-
-          if (res.status === 409) {
-            setAutoStartError('Shift closed. Ask your administrator to select Resume Shift, then sign in again.');
-            setAutoStarting(false);
-            return;
-          }
-          if (res.ok) {
-            const data = await res.json();
-            if (data.employee) {
-
-              const rawStart = data.sessionStartedAt || new Date().toISOString();
-              const resolvedCompCode = data.companyCode || savedProfile.companyCode;
-              const sessionData: EmployeeSessionData = {
-                id: data.employee.id,
-                name: data.employee.name,
-                employeeCode: data.employee.employeeCode,
-                departmentName: data.department?.name || 'Operations',
-                designation: data.employee.designation || savedProfile.designation || 'Staff Member',
-                serverUrl: server,
-                sessionStartedAt: rawStart, businessDate: data.businessDate, schedule: data.schedule, counters: data.counters,
-                avatarColor: data.employee.avatarColor || savedProfile.avatarColor || '#15437E',
-                companyCode: resolvedCompCode,
-                email: data.employee.email || savedProfile.usernameOrEmail,
-                hostname: realHostname,
-              };
-              if (resolvedCompCode) {
-                localStorage.setItem('obt_company_code', resolvedCompCode);
-              }
-
-              // Update saved profile with freshest session details
-              saveUserProfile({
-                ...savedProfile,
-                serverUrl: server,
-                employeeSession: sessionData,
-              });
-
-              await onEmployeeLoginSuccess(sessionData);
-              loginDone = true;
-              break;
-            }
-          }
-        }
-      } catch { }
-    }
-
-    if (!loginDone) {
-      if (savedProfile.role === 'employee') {
-        // Cloud Fallback for remote employees on different LANs
-        try {
-          const cloudAuth = await authenticateEmployeeViaFirebase(
-            savedProfile.companyCode,
-            savedProfile.usernameOrEmail,
-            savedProfile.password
-          );
-          if (cloudAuth.success && cloudAuth.member) {
-            const sessionData: EmployeeSessionData = {
-              id: cloudAuth.member.id,
-              name: cloudAuth.member.name,
-              employeeCode: cloudAuth.member.employeeCode,
-              departmentName: cloudAuth.member.departmentName || 'Operations',
-              designation: cloudAuth.member.designation || 'Staff Member',
-              serverUrl: 'https://firebase.google.com',
-              sessionStartedAt: new Date().toISOString(),
-              avatarColor: '#15437E',
-              companyCode: savedProfile.companyCode,
-              email: cloudAuth.member.email,
-            };
-            localStorage.setItem('obt_company_code', savedProfile.companyCode);
-            saveUserProfile({
-              ...savedProfile,
-              serverUrl: 'https://firebase.google.com',
-              employeeSession: sessionData,
-            });
-            await onEmployeeLoginSuccess(sessionData);
-            loginDone = true;
-          }
-        } catch { }
-
-        if (!loginDone) {
-          setAutoStartError('Unable to auto-connect to workplace host or cloud. Please check your internet connection.');
-        }
-      } else {
-        setAutoStartError('Unable to auto-connect to workplace host. Please verify connection or sign in manually.');
-      }
-    }
-
-    setAutoStarting(false);
+    setEmpCompanyCode(savedProfile.companyCode);
+    setEmpUsernameOrEmail(savedProfile.usernameOrEmail);
+    setEmpPassword('');
+    setSigninTab('employee');
+    setViewMode('signin');
   };
 
-
-
-  // -------------------------------------------------------------
   // ACTION: Step 2 Submit Company Creation & Cloud Sync
   // -------------------------------------------------------------
   const handleCreateCompanySubmit = async (e: React.FormEvent) => {
@@ -529,13 +422,18 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
     for (const server of candidates) {
       try {
+        const response = await fetchWithTimeout(server + '/api/company/info', {redirect:'error'}, 2000);
+        if (!response.ok) continue;
+        const host = await response.json();
+        if (![host.companyCode, ...(host.previousCompanyCodes || [])].some(c => c?.toUpperCase() === code)) continue;
         const res = await fetchWithTimeout(`${server}/api/employee/lan-connect`, {
+          redirect: 'error',
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             companyCode: code,
             username: user,
-            password: pass,
+            ...(usePin ? {pin:pass} : {password:pass}),
             hostname: realHostname,
           }),
         }, 4000);
@@ -557,6 +455,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             departmentName: data.department?.name || 'Operations',
             designation: data.employee.designation || 'Staff Member',
             serverUrl: server,
+            shiftToken: data.shiftToken, shutdownToken: data.shutdownToken,
             sessionStartedAt: data.sessionStartedAt || new Date().toISOString(),
             businessDate: data.businessDate, schedule: data.schedule, counters: data.counters,
             avatarColor: data.employee.avatarColor || '#15437E',
@@ -566,17 +465,16 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           };
           localStorage.setItem('obt_company_code', resolvedCompCode);
 
-          // Save profile for auto-login / "Get Started"
+          // Remember the account without credentials
           saveUserProfile({
             role: 'employee',
             displayName: data.employee.name,
             usernameOrEmail: user,
-            password: pass,
             companyCode: data.companyCode || code,
             companyName: data.companyName || 'Office Boy Workspace',
             designation: data.employee.designation || 'Staff Member',
             avatarColor: data.employee.avatarColor || '#15437E',
-            employeeSession: sessionData,
+
           });
 
           // DIRECT LAUNCH: starts employee shift immediately!
@@ -585,6 +483,8 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
         } else {
           const errData = await res.json().catch(() => ({}));
           setEmpLoginError(errData.error || 'Invalid credentials or company code.');
+          setEmpLoginLoading(false);
+          return;
         }
       } catch (err: any) {
         setEmpLoginError(err.message || 'Connection error.');
@@ -595,6 +495,11 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     // HYBRID CLOUD FALLBACK: Connect via Firebase Cloud
     // Enables employees on DIFFERENT LAN / Wi-Fi to sign in from anywhere!
     // -------------------------------------------------------------
+    if (!success && usePin) {
+      setEmpLoginError('PIN sign-in requires a connection to your office server.');
+      setEmpLoginLoading(false);
+      return;
+    }
     if (!success) {
       try {
         const cloudAuth = await authenticateEmployeeViaFirebase(code, user, pass);
@@ -617,17 +522,16 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           };
           localStorage.setItem('obt_company_code', code);
 
-          // Save profile for auto-login / "Get Started"
+          // Remember the account without credentials
           saveUserProfile({
             role: 'employee',
             displayName: cloudAuth.member.name,
             usernameOrEmail: user,
-            password: pass,
             companyCode: code,
             companyName: cloudAuth.company?.companyName || cloudAuth.member.companyName,
             designation: cloudAuth.member.designation || 'Staff Member',
             avatarColor: '#15437E',
-            employeeSession: sessionData,
+
           });
 
           await onEmployeeLoginSuccess(sessionData);
@@ -635,6 +539,8 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           return;
         } else if (cloudAuth.error) {
           setEmpLoginError(cloudAuth.error);
+          setEmpLoginLoading(false);
+          return;
         }
       } catch (cloudErr: any) {
         console.warn('[Firebase Cloud Auth Fallback Error]:', cloudErr);
@@ -754,32 +660,14 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             </div>
           </div>
 
-          {autoStartError && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 text-xs flex items-center gap-2 text-left">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{autoStartError}</span>
-            </div>
-          )}
-
-          {/* Prominent "Get Started" Auto Sign-In Button */}
           <button
             type="button"
             onClick={handleGetStarted}
-            disabled={autoStarting}
             className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-yellow-400 via-amber-400 to-yellow-500 hover:from-yellow-300 hover:to-amber-400 text-blue-950 font-black text-base shadow-xl shadow-yellow-500/20 hover:shadow-yellow-500/30 transform active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-3 border border-yellow-300/60"
           >
-            {autoStarting ? (
-              <>
-                <RefreshCw className="w-5 h-5 animate-spin" />
-                <span>Starting Shift Session...</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-5 h-5 fill-current" />
-                <span>Get Started</span>
-                <ArrowRight className="w-5 h-5" />
-              </>
-            )}
+            <Play className="w-5 h-5 fill-current" />
+            <span>Get Started</span>
+            <ArrowRight className="w-5 h-5" />
           </button>
 
           {/* Switch Account Link */}
@@ -1256,17 +1144,17 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               </div>
             </div>
 
-            {/* Employee Password (ZERO PINs!) */}
+            {/* Local PIN is scoped to this employee. */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Password *
+                {usePin ? 'Employee PIN *' : 'Password *'}
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type={showEmpPassword ? 'text' : 'password'}
                   required
-                  placeholder="Enter employee password"
+                  placeholder={usePin ? 'Employee PIN' : 'Employee password'}
                   value={empPassword}
                   onChange={(e) => setEmpPassword(e.target.value)}
                   className="w-full pl-9 pr-10 py-2.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
@@ -1281,7 +1169,10 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               </div>
             </div>
 
-            {/* Submit Button */}
+            <button type="button" className="text-xs text-blue-600" onClick={() => {
+              setUsePin(!usePin); setEmpPassword(''); setEmpLoginError(null);
+            }}>{usePin ? 'Use password' : 'Use office PIN'}</button>
+
             <button
               type="submit"
               disabled={empLoginLoading}

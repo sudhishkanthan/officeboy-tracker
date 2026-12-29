@@ -1,3 +1,4 @@
+import { employeeAllowed, employeeLogin, protectEmployees, shiftToken, validShiftToken, validEmployeeChange } from './src/server/employee-auth.ts';
 import { listBackups, manualBackup, prepareRestore, saveArchive } from './src/server/backups.ts';
 import { reconcileInput } from './src/utils/lan-recovery.ts';
 import { timeTotals } from './src/utils/time-accounting.ts';
@@ -12,7 +13,7 @@ import os from 'os';
 import dgram from 'dgram';
 import { Server as SocketIOServer } from 'socket.io';
 import {
-  loadDatabaseFromDisk,
+  dashboardState, loadDatabaseFromDisk,
   checkpointDatabase,
   saveDatabaseToDisk,
   saveDatabaseToDiskSync,
@@ -231,8 +232,23 @@ async function startServer() {
     next();
   });
 
+  app.set('json replacer', (key: string, value: unknown) =>
+    ['hostSecurityCode','password','pin','lastFrameDataUrl'].includes(key) ? undefined : value);
   app.use('/api/database/restore', requireAdminAuth, requireOwner, express.json({ limit: '100mb' }));
   app.use(express.json({ limit: '15mb' }));
+
+  const loginAttempts = new Map<string, {count:number; until:number}>();
+  app.use(['/api/employee/lan-connect','/api/lan/connect','/api/lan/punch-in','/api/auth/pin-unlock','/api/auth/login'], (req,res,next) => {
+    const key = req.ip || 'local';
+    const now = Date.now();
+    const entry = loginAttempts.get(key);
+    const bucket = entry && entry.until > now ? entry : {count:0,until:now+60000};
+    loginAttempts.set(key,bucket);
+    if (++bucket.count > 12) { res.status(429).json({error:'Too many sign-in attempts. Retry in one minute.'}); return; }
+    res.on('finish',()=>{if (res.statusCode < 400) bucket.count--;});
+    next();
+  });
+  setInterval(()=>{for (const [key,row] of loginAttempts) if (row.until <= Date.now()) loginAttempts.delete(key);},60000).unref();
 
   // In-memory rate limiter per IP for API endpoints
   const rateCounts = new Map<string, { count: number; resetAt: number }>();
@@ -254,6 +270,7 @@ async function startServer() {
 
   let lastTelemetryStateBroadcast = 0;
   function persist() {
+    protectEmployees(store);
     saveDatabaseToDisk(store);
   }
 
@@ -359,7 +376,7 @@ async function startServer() {
     });
     if (changed) {
       persist();
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     }
   }, 30000);
 
@@ -408,6 +425,7 @@ async function startServer() {
         return;
       }
       socket.join(['administrators', 'session:' + token]);
+      if (sessionAdmin(token)?.role === 'SUPER_ADMIN') socket.join('monitoring-owners');
     }
 
     socket.emit('server:connected', {
@@ -446,73 +464,8 @@ async function startServer() {
   });
 
   // Google Single Sign-On for Administrator and Staff Members
-  app.post('/api/auth/google-login', (req, res) => {
-    const { email, name, uid, companyCode, companyName } = req.body as {
-      email?: string;
-      name?: string;
-      uid?: string;
-      companyCode?: string;
-      companyName?: string;
-    };
-    if (!email && !uid) {
-      res.status(400).json({ error: 'Valid Google account credentials required.' });
-      return;
-    }
-
-    const cleanEmail = (email || '').toLowerCase().trim();
-    const cleanName = (name || '').trim();
-
-    // Check if matches employee
-    const emp = store.db.employees.find(
-      (e) => !e.isArchived && ((e.email && e.email.toLowerCase() === cleanEmail) || (cleanName && e.name.toLowerCase() === cleanName.toLowerCase()))
-    );
-
-    let admin = store.db.adminUsers.find(
-      (u) => u.isActive && (u.email?.toLowerCase() === cleanEmail || (cleanName && u.name.toLowerCase() === cleanName.toLowerCase()))
-    );
-
-    if (emp && !admin) {
-      const now = new Date().toISOString();
-      if (closedShift(store.db, emp.id, businessDate(now, store.db.organization))) {
-        res.status(409).json({ error: "Use employee sign-in after administrator approval." });
-        return;
-      }
-      emp.currentStatus = 'Active';
-      emp.lastSyncAt = now;
-      const dept = store.db.departments.find((d) => d.id === emp.departmentId);
-      const rawIp = req.socket.remoteAddress || '127.0.0.1';
-      const clientIp = rawIp.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
-      const actualHostname = (req.body.hostname || req.body.deviceHostname || '').trim().toUpperCase();
-      let dev = store.db.devices.find((d) => d.id === emp.assignedDeviceId || d.employeeId === emp.id);
-      if (dev && actualHostname) {
-        dev.hostname = actualHostname;
-      }
-
-      activeLanSessions.set(emp.id, {
-        employeeId: emp.id,
-        employeeName: emp.name,
-        employeeCode: emp.employeeCode,
-        departmentName: dept?.name || 'Operations',
-        lanIp: clientIp,
-        hostname: actualHostname || dev?.hostname || 'Windows PC',
-        connectedAt: now,
-        currentStatus: 'Active',
-        lastPingAt: now,
-        sessionStartedAt: now,
-        clientIp,
-      });
-      persist();
-      res.json({
-        success: true,
-        isEmployee: true,
-        employee: emp,
-        department: dept || { id: 'dept-1', name: 'Operations' },
-        companyCode: store.db.organization.companyCode,
-        companyName: store.db.organization.name,
-      });
-      return;
-    }
-    res.status(403).json({ error: 'Use administrator username or email and password.' });
+  app.post('/api/auth/google-login', (_req, res) => {
+    res.status(403).json({error:'Use authenticated employee or administrator sign-in.'});
   });
 
   // --------------------------------------------------------------------------
@@ -1083,176 +1036,17 @@ async function startServer() {
     appendAuditLog(admin, 'SHIFT_RESUME_APPROVED', 'WorkSession', ws.id,
       'One return authorized for employee ' + att.employeeId + ' after logout at ' + ws.systemLogoutAt, req.ip);
     persist();
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     res.json(store.db);
   });
 
-  app.post('/api/auth/pin-unlock', (req, res) => {
-    const { pin, username, employeeId, companyCode } = req.body as {
-      pin?: string;
-      username?: string;
-      employeeId?: string;
-      companyCode?: string;
-    };
-    const cleanPin = (pin || '').trim();
-    if (!cleanPin) {
-      res.status(400).json({ error: 'Quick Access PIN is required.' });
-      return;
-    }
-
-    // 2. Employee Quick Access PIN Verification
-    const cleanUser = (username || '').trim().toLowerCase();
-    let emp = store.db.employees.find((e) => {
-      if (e.isArchived) return false;
-      if (employeeId && e.id === employeeId) return true;
-      if (cleanUser) {
-        return (
-          (e.username || '').trim().toLowerCase() === cleanUser ||
-          (e.employeeCode || '').trim().toLowerCase() === cleanUser ||
-          (e.email || '').trim().toLowerCase() === cleanUser
-        );
-      }
-      return false;
-    });
-
-    if (emp) {
-      const pinMatches = (emp.pin && emp.pin.trim() === cleanPin) || (emp.password && emp.password.trim() === cleanPin);
-      if (!pinMatches) {
-        // If it doesn't match this selected employee, see if another active employee has this PIN
-        const otherEmp = store.db.employees.find(
-          (e) => !e.isArchived && ((e.pin && e.pin.trim() === cleanPin) || (e.password && e.password.trim() === cleanPin))
-        );
-        if (otherEmp) {
-          emp = otherEmp;
-        } else {
-          res.status(401).json({
-            error: `Incorrect Quick Access PIN for ${emp.name}. Please enter your valid PIN allocated by the administrator.`,
-          });
-          return;
-        }
-      }
-    } else {
-      emp = store.db.employees.find(
-        (e) => !e.isArchived && ((e.pin && e.pin.trim() === cleanPin) || (e.password && e.password.trim() === cleanPin))
-      );
-    }
-
-    if (!emp) {
-      res.status(401).json({
-        error: 'Invalid Quick Access PIN. Please verify the PIN allocated by your administrator or sign in with your password.',
-      });
-      return;
-    }
-
-    // 3. Authenticate and Connect Employee Session
-    const rawIp =
-      req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
-      req.socket.remoteAddress ||
-      req.ip ||
-      '127.0.0.1';
-    const clientIp = rawIp.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
-    const now = new Date().toISOString();
-    if (!checkShift(emp.id, now, res)) return;
-
-    emp.currentStatus = 'Active';
-    emp.lanIp = clientIp;
-    emp.lanConnectedAt = now;
-    emp.lastSyncAt = now;
-
-    let dev = store.db.devices.find((d) => d.id === emp!.assignedDeviceId || d.employeeId === emp!.id);
-    if (dev) {
-      dev.isOnline = true;
-      dev.ipAddress = clientIp;
-      dev.lastHeartbeatAt = now;
-    }
-
-    const today = businessDate(now, store.db.organization);
-    reopenDay(store.db, emp.id, now);
-    let att = store.db.attendanceRecords.find((a) => a.employeeId === emp!.id && a.date === today);
-    if (!att) {
-      att = {
-        id: `att_${Date.now()}_${emp.id}`,
-        employeeId: emp.id,
-        date: today,
-        status: 'Present',
-        firstLoginAt: now,
-        lastLogoutAt: null,
-        totalTrackedSeconds: 0,
-        activeSeconds: 0,
-        idleSeconds: 0,
-        breakSeconds: 0,
-        lateMinutes: 0,
-        earlyLeaveMinutes: 0,
-        correctedByAdminId: null,
-        correctionNote: null,
-        isDemoRecord: false,
-        updatedAt: now,
-      };
-      store.db.attendanceRecords.push(att);
-    }
-
-    const dept = store.db.departments.find((d) => d.id === emp.departmentId);
-    persist();
-    io.to('administrators').emit('employee:status_updated', { employeeId: emp.id, status: 'Active', lastPingAt: now });
-
-    res.json({
-      success: true,
-      role: 'employee',
-      employee: emp,
-      sessionStartedAt: now, schedule: schedule(), businessDate: today,
-      department: dept,
-      companyCode: store.db.organization.companyCode,
-      companyName: store.db.organization.name,
-    });
+  app.post('/api/auth/pin-unlock', (req, res, next) => {
+    if (!req.body?.pin) { res.status(401).json({error:'A PIN is required.'}); return; }
+    next();
   });
 
-  // Employee Invite / Connect by Username Request
-  app.post('/api/employee/invite-request', (req, res) => {
-    const { username, email, displayName } = req.body as {
-      username?: string;
-      email?: string;
-      displayName?: string;
-    };
-    const cleanUsername = (username || '').trim().toLowerCase();
-    if (!cleanUsername) {
-      res.status(400).json({ error: 'Username is required to request an invite.' });
-      return;
-    }
-
-    // Check if employee with username already exists
-    let emp = store.db.employees.find(
-      (e) =>
-        e.employeeCode.toLowerCase() === cleanUsername ||
-        e.name.toLowerCase() === cleanUsername ||
-        (e.email && e.email.toLowerCase() === (email || '').toLowerCase())
-    );
-
-    if (!emp) {
-      // Auto-create registered staff member
-      const newId = `emp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      emp = {
-        id: newId,
-        organizationId: store.db.organization.id,
-        employeeCode: `EMP-${cleanUsername.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
-        name: displayName || cleanUsername.charAt(0).toUpperCase() + cleanUsername.slice(1),
-        email: email || `${cleanUsername}@officeboy.local`,
-        departmentId: store.db.departments[0]?.id || 'dept_operations',
-        teamId: null,
-        designation: 'Staff Associate',
-        employmentStatus: 'Active',
-        currentStatus: 'Active',
-        assignedDeviceId: null,
-        avatarColor: '#15437E',
-        isDemoRecord: false,
-        lastSyncAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      store.db.employees.push(emp);
-      persist();
-    }
-
-    res.json({ success: true, employee: emp });
+  app.post('/api/employee/invite-request', (_req, res) => {
+    res.status(403).json({error:'Ask your administrator to create an employee account.'});
   });
 
   app.post('/api/auth/logout', requireAdminAuth, (req, res) => {
@@ -1358,7 +1152,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     res.json(store.db);
   });
 
@@ -1393,7 +1187,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     res.json(store.db);
   });
 
@@ -1402,7 +1196,7 @@ async function startServer() {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     res.json({
       currentAdmin: admin,
-      db: store.db,
+      db: admin.role === 'SUPER_ADMIN' ? store.db : dashboardState(store.db),
     });
   });
 
@@ -1412,7 +1206,8 @@ async function startServer() {
   app.get('/api/lan/info', (_req, res) => {
     const lanIp = getPrimaryLanIp();
     const allInterfaces = getLocalLanIps();
-    const sessions = Array.from(activeLanSessions.values());
+    const auth = _req.headers.authorization;
+    const sessions = auth?.startsWith('Bearer ') && sessionAdmin(auth.slice(7)) ? [...activeLanSessions.values()] : [];
     res.json({
       lanIp,
       port: PORT,
@@ -1450,6 +1245,10 @@ async function startServer() {
 
   // Summary of detected legacy/old workplace data (for Welcome screen & Sync)
   app.get('/api/company/legacy-summary', (_req, res) => {
+    if (store.db.adminUsers.length || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(_req.socket.remoteAddress || '')) {
+      res.json({hasOldData:false, employees:[], sampleEmployees:[], employeeCount:0, departmentCount:0});
+      return;
+    }
     const legacy = getLegacyBackupData();
     const sourceEmps = (legacy && Array.isArray(legacy.employees) && legacy.employees.length > 0)
       ? legacy.employees
@@ -1641,7 +1440,8 @@ async function startServer() {
           ...e,
           id: e.id || `emp_${Date.now()}_${idx}`,
           employeeCode: e.employeeCode || `EMP-${1001 + idx}`,
-          companyCode: finalCompanyCode, // BIND EMPLOYEES TO NEW COMPANY CODE ONLY!
+          organizationId: store.db.organization.id,
+          companyCode: finalCompanyCode,
           currentStatus: 'Offline',
           lastHeartbeatAt: null,
           currentSessionId: null,
@@ -1684,7 +1484,7 @@ async function startServer() {
       companyName: store.db.organization.name,
       adminName: store.db.organization.adminName,
     });
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
 
     res.json({
       success: true,
@@ -1741,7 +1541,8 @@ async function startServer() {
       if (!store.db.employees.some((existing) => existing.id === e.id || existing.employeeCode === e.employeeCode)) {
         store.db.employees.push({
           ...e,
-          companyCode: currentCompanyCode, // Strictly bound to current new company code
+          organizationId: currentOrgId,
+          companyCode: currentCompanyCode,
           currentStatus: 'Offline',
           currentSessionId: null,
           lastHeartbeatAt: null,
@@ -1752,7 +1553,7 @@ async function startServer() {
     }
 
     persist();
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
 
     res.json({
       success: true,
@@ -1809,7 +1610,7 @@ async function startServer() {
       companyName: store.db.organization.name,
       adminName: store.db.organization.adminName,
     });
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
 
     res.json({
       success: true,
@@ -1818,7 +1619,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/lan/employees', (_req, res) => {
+  app.get('/api/lan/employees', requireAdminAuth, (_req, res) => {
     const list = store.db.employees
       .filter((e) => e.employmentStatus === 'Active')
       .map((e) => {
@@ -1840,88 +1641,22 @@ async function startServer() {
     res.json(list);
   });
 
-  app.post(['/api/employee/lan-connect', '/api/lan/punch-in', '/api/lan/connect'], (req, res) => {
-    const { employeeId, employeeCode, username, password, pin, companyCode, hostname, deviceHostname } = req.body as {
-      employeeId?: string;
-      employeeCode?: string;
-      username?: string;
-      password?: string;
-      pin?: string;
-      companyCode?: string;
+  app.use(['/api/employee/lan-status','/api/employee/lan-disconnect'], (req,res,next) => {
+    if (req.body?.source === 'firebase') return requireAdminAuth(req,res,() => requireHR(req,res,next));
+    next();
+  });
+
+  app.post(['/api/employee/lan-connect', '/api/lan/punch-in', '/api/lan/connect', '/api/auth/pin-unlock'], (req, res) => {
+    const { hostname, deviceHostname } = (req.body || {}) as {
       hostname?: string;
       deviceHostname?: string;
     };
 
     const currentCode = (store.db.organization.companyCode || '').trim().toUpperCase();
-    const previousCodes = [
-      currentCode,
-      ...(store.db.organization.previousCompanyCodes || []),
-    ].map((c) => c.trim().toUpperCase()).filter(Boolean);
-
-    const cleanUser = (username || employeeCode || '').trim().toLowerCase();
-
-    // 1. Identify Employee by ID, Username, Employee Code, or Email
-    const emp = store.db.employees.find((e) => {
-      if (employeeId && e.id === employeeId) return true;
-      if (cleanUser) {
-        const u = (e.username || '').trim().toLowerCase();
-        const c = (e.employeeCode || '').trim().toLowerCase();
-        const em = (e.email || '').trim().toLowerCase();
-        const n = (e.name || '').trim().toLowerCase();
-        return u === cleanUser || c === cleanUser || em === cleanUser || n === cleanUser;
-      }
-      return false;
-    });
-
-    // 2. Company Code Verification (Flexible to support new and previous company codes across the network)
-    if (companyCode && companyCode.trim()) {
-      const inputCode = companyCode.trim().toUpperCase();
-      const isKnownCode = previousCodes.includes(inputCode);
-
-      // If the code is not in current or previous company codes AND the user is not a known employee on this host
-      if (!isKnownCode && !emp) {
-        res.status(400).json({
-          error: `Company code "${inputCode}" not recognized. This host belongs to "${store.db.organization.name}" (Active Code: ${currentCode}). Please check your Company Code.`,
-        });
-        return;
-      }
-    }
-
+    const emp = employeeLogin(store, req.body || {});
     if (!emp) {
-      res.status(404).json({
-        error: cleanUser
-          ? `User "${username || employeeCode}" not found on company host "${store.db.organization.name}". Please check your username.`
-          : 'Please enter your username and password.',
-      });
+      res.status(401).json({error:'Invalid company, employee credentials or inactive device.'});
       return;
-    }
-
-    if (emp.isArchived) {
-      res.status(403).json({
-        error: `Account for ${emp.name} is archived. Please contact your administrator.`,
-      });
-      return;
-    }
-
-    // 3. Password or PIN Verification for Employee
-    const expectedPassword = emp.password || '123456';
-    const cleanPin = (pin || '').trim();
-    if (cleanPin) {
-      const pinMatches = (emp.pin && emp.pin.trim() === cleanPin) || (emp.password && emp.password.trim() === cleanPin);
-      if (!pinMatches) {
-        res.status(401).json({
-          error: `Incorrect Quick Access PIN for ${emp.name}. Please enter your valid PIN.`,
-        });
-        return;
-      }
-    } else if (password !== undefined && password !== '') {
-      const passMatches = password.trim() === expectedPassword.trim() || (emp.pin && password.trim() === emp.pin.trim());
-      if (!passMatches) {
-        res.status(401).json({
-          error: `Incorrect password for ${emp.name}. Please enter your valid employee password.`,
-        });
-        return;
-      }
     }
 
     const rawIp =
@@ -1934,11 +1669,7 @@ async function startServer() {
     const today = businessDate(now, store.db.organization);
     if (!checkShift(emp.id, now, res)) return;
 
-    const returning = closedShift(store.db, emp.id, today);
-    if (returning && !password && !pin) {
-      res.status(401).json({error: 'Employee credentials are required to resume.'});
-      return;
-    }
+
     emp.currentStatus = 'Active';
     emp.lanIp = clientIp;
     emp.lanConnectedAt = now;
@@ -2112,13 +1843,14 @@ async function startServer() {
     }
     persist();
     io.to('administrators').emit('employee:lan_connected', { employeeId: emp.id, lanIp: clientIp, employeeName: emp.name });
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
 
     res.json({
       success: true,
       employee: emp,
       department: dept || { id: 'dept-1', name: 'Operations' },
       lanIp: clientIp,
+      shiftToken: shiftToken(store,emp.id,now), shutdownToken: shiftToken(store,emp.id,now,true),
       sessionStartedAt: now, schedule: schedule(), businessDate: today,
       counters: { activeSeconds: ws.activeSeconds, idleSeconds: ws.idleSeconds, breakSeconds: ws.breakSeconds },
       companyCode: currentCode,
@@ -2186,6 +1918,14 @@ async function startServer() {
     const nowMs = new Date(now).getTime();
     const today = businessDate(now, store.db.organization);
     const cloud = source === 'firebase';
+    if (!employeeAllowed(store,emp)) {
+      res.status(403).json({error:'Employee or device access disabled.'});
+      return;
+    }
+    if (!cloud && !validShiftToken(store,emp,sessionStartedAt,req.body.shiftToken)) {
+      res.status(401).json({error:'Sign in again.'});
+      return;
+    }
     const incoming = clientLastPingAt ? Date.parse(clientLastPingAt) : NaN;
     const pingMs = cloud ? incoming : nowMs;
     const loginMs = sessionStartedAt ? Date.parse(sessionStartedAt) : NaN;
@@ -2197,7 +1937,7 @@ async function startServer() {
       res.status(409).json({ code: 'SHIFT_CLOSED', error: 'Shift closed. Sign in again after admin approval.' });
       return;
     }
-    if (!cloud && req.body.lanInput && !connection) {
+    if (!cloud && !connection) {
       res.status(409).json({ code: 'SESSION_REPLACED', error: 'This session is no longer current. Sign in again.' });
       return;
     }
@@ -2218,7 +1958,7 @@ async function startServer() {
       disconnect(store.db, emp);
       activeLanSessions.delete(emp.id);
       persist();
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
       res.json({ success: true });
       return;
     }
@@ -2702,7 +2442,7 @@ async function startServer() {
     if (activeMonSession && frameDataUrl) {
       activeMonSession.lastFrameDataUrl = frameDataUrl;
       activeMonSession.lastFrameAt = now;
-      io.to('administrators').emit('monitoring:session_updated', activeMonSession);
+      io.to('monitoring-owners').emit('monitoring:session_updated', activeMonSession);
     }
 
     persist();
@@ -2720,7 +2460,7 @@ async function startServer() {
     const nowTimeMs = Date.now();
     if (nowTimeMs - lastTelemetryStateBroadcast > 8000) {
       lastTelemetryStateBroadcast = nowTimeMs;
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     }
 
     res.json({
@@ -2735,17 +2475,30 @@ async function startServer() {
   });
 
   app.post('/api/employee/lan-disconnect', (req, res) => {
-    const { employeeId, reason, sessionStartedAt, endedAt } = req.body;
+    const { employeeId, reason, sessionStartedAt, endedAt } = req.body || {};
     const key = String(employeeId || '').trim().toLowerCase();
     const emp = store.db.employees.find(e => key && [e.id, e.employeeCode].some(v => v?.toLowerCase() === key));
     if (!emp) {
       res.status(404).json({ error: 'Unknown employee' });
       return;
     }
+    if (req.body.source === 'firebase' && (reason !== 'end-shift' || !endedAt)) {
+      res.status(400).json({error:'A cloud shift end requires an explicit end time.'});
+      return;
+    }
+    if (req.body.source !== 'firebase' &&
+        !validShiftToken(store,emp,sessionStartedAt,req.body.shiftToken,reason === 'shutdown')) {
+      res.status(401).json({error:'Invalid shift credentials.'});
+      return;
+    }
     if (reason !== 'end-shift' && reason !== 'shutdown') {
+      if (!store.db.workSessions.some(w=>w.employeeId===emp.id && w.connectionStartedAt===sessionStartedAt && !w.systemLogoutAt)) {
+        res.status(409).json({error:'Session no longer active.'});
+        return;
+      }
       if (disconnect(store.db, emp)) {
         persist();
-        io.to('administrators').emit('state:refreshed', store.db);
+        io.to('administrators').emit('state:refreshed', dashboardState(store.db));
       }
       activeLanSessions.delete(emp.id);
       res.json({ success: true, pending: true });
@@ -2811,7 +2564,7 @@ async function startServer() {
       );
       persist();
       io.to('administrators').emit('employee:lan_disconnected', { employeeId: emp.id });
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     }
     const alreadyEnded = Boolean(ws?.systemLogoutAt && (!ws.connectionStartedAt || start === ws.connectionStartedAt));
     const superseded = !!ws?.connectionStartedAt && ws.connectionStartedAt > start;
@@ -2833,7 +2586,7 @@ async function startServer() {
     }
     if (changed) {
       persist();
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     }
   }
   refreshConnectivity();
@@ -2842,11 +2595,25 @@ async function startServer() {
   // ==========================================================================
   // 2. EMPLOYEE, DEPARTMENT & TEAM MANAGEMENT
   // ==========================================================================
-  app.post('/api/employees', requireAdminAuth, (req, res) => {
+  function requireHR(req: Request, res: Response, next: NextFunction) {
+    const role = (req as Request & {adminUser: AdminUser}).adminUser.role;
+    if (role === 'HR_MANAGER' || role === 'SUPER_ADMIN') next();
+    else res.status(403).json({error:'HR or super administrator access required.'});
+  }
+
+  app.post('/api/employees', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as Partial<Employee> & { createDeviceHostname?: string };
     if (!body.name || !body.email) {
       res.status(400).json({ error: 'Name and email are required.' });
+      return;
+    }
+    if (!validEmployeeChange(body,true)) {
+      res.status(400).json({error:'Use a 12–256 character password and an optional 4–6 digit PIN.'});
+      return;
+    }
+    if (body.assignedDeviceId && admin.role !== 'SUPER_ADMIN') {
+      res.status(403).json({error:'Only the owner can assign an existing device.'});
       return;
     }
     const defaultDept = store.db.departments[0]?.id || 'dept_operations';
@@ -2904,7 +2671,7 @@ async function startServer() {
     }
 
     const rawUsername = body.username?.trim() || (body.name ? body.name.trim().toLowerCase().replace(/\s+/g, '.') : empCode.toLowerCase());
-    const rawPassword = body.password?.trim() || '123456';
+    const rawPassword = body.password!.trim();
     const cleanPin = body.pin ? body.pin.trim() : null;
     const isArchived = Boolean(body.isArchived);
 
@@ -2946,7 +2713,7 @@ async function startServer() {
     res.json({ db: store.db, issuedCredentials });
   });
 
-  app.patch('/api/employees/:id', requireAdminAuth, (req, res) => {
+  app.patch('/api/employees/:id', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const { id } = req.params;
     const emp = store.db.employees.find((e) => e.id === id);
@@ -2955,6 +2722,14 @@ async function startServer() {
       return;
     }
     const updates = req.body as Partial<Employee>;
+    if (!validEmployeeChange(updates)) {
+      res.status(400).json({error:'Use a 12–256 character password and an optional 4–6 digit PIN.'});
+      return;
+    }
+    if (updates.assignedDeviceId !== undefined && updates.assignedDeviceId !== emp.assignedDeviceId && admin.role !== 'SUPER_ADMIN') {
+      res.status(403).json({error:'Only the owner can reassign a device.'});
+      return;
+    }
     if (updates.name !== undefined) emp.name = updates.name.trim();
     if (updates.email !== undefined) emp.email = updates.email.trim();
     if (updates.username !== undefined) emp.username = updates.username.trim();
@@ -2995,7 +2770,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.delete('/api/employees/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/employees/:id', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const { id } = req.params;
     const index = store.db.employees.findIndex((e) => e.id === id);
@@ -3023,7 +2798,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.post('/api/departments', requireAdminAuth, (req, res) => {
+  app.post('/api/departments', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as Partial<Department>;
     if (!body.name || !body.code) {
@@ -3045,7 +2820,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.post('/api/teams', requireAdminAuth, (req, res) => {
+  app.post('/api/teams', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as Partial<Team>;
     if (!body.name || !body.departmentId) {
@@ -3070,7 +2845,7 @@ async function startServer() {
   // ==========================================================================
   // 3. WINDOWS COMPUTER ENROLLMENT & REVOCABLE CREDENTIAL MANAGEMENT
   // ==========================================================================
-  app.post('/api/devices', requireAdminAuth, (req, res) => {
+  app.post('/api/devices', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as {
       hostname?: string;
@@ -3144,7 +2919,7 @@ async function startServer() {
   });
 
   // Approve, Activate, Deactivate, Revoke, or Rotate Credentials for a Windows Computer
-  app.post('/api/devices/:id/lifecycle', requireAdminAuth, (req, res) => {
+  app.post('/api/devices/:id/lifecycle', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const dev = store.db.devices.find((d) => d.id === req.params.id);
     if (!dev) {
@@ -3201,7 +2976,7 @@ async function startServer() {
       return;
     }
 
-    if (!dev.isAuthorized) {
+    if (!dev.isAuthorized || action === 'ROTATE_SECRET') {
       const sockId = activeAgentSockets.get(dev.id);
       if (sockId) {
         io.sockets.sockets.get(sockId)?.disconnect(true);
@@ -3229,7 +3004,7 @@ async function startServer() {
   });
 
   // Backwards-compatible toggle route
-  app.post('/api/devices/:id/revoke', requireAdminAuth, (req, res) => {
+  app.post('/api/devices/:id/revoke', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const dev = store.db.devices.find((d) => d.id === req.params.id);
     if (!dev) {
@@ -3243,6 +3018,11 @@ async function startServer() {
     } else {
       dev.enrollmentStatus = 'Active';
       dev.isAuthorized = true;
+    }
+    if (!dev.isAuthorized) {
+      const socketId = activeAgentSockets.get(dev.id);
+      if (socketId) io.sockets.sockets.get(socketId)?.disconnect(true);
+      activeAgentSockets.delete(dev.id);
     }
     appendAuditLog(
       admin,
@@ -3297,11 +3077,16 @@ async function startServer() {
       return;
     }
 
+    // Consume this enrollment token. Re-enrollment requires a new administrator-issued token.
+    cred.enrollmentTokenHash = '';
+    cred.enrollmentTokenSalt = '';
     // Issue a fresh unique revocable Device Secret upon enrollment completion
     const newDeviceSecret = `obt_sec_${crypto.randomBytes(20).toString('hex')}`;
     const secretHash = hashPassword(newDeviceSecret);
     cred.deviceSecretHash = secretHash.hash;
     cred.deviceSecretSalt = secretHash.salt;
+    const oldSocket = activeAgentSockets.get(dev.id);
+    if (oldSocket) io.sockets.sockets.get(oldSocket)?.disconnect(true);
 
     dev.hostname = hostname.trim().toUpperCase();
     if (osVersion) dev.osVersion = osVersion.trim();
@@ -3386,7 +3171,7 @@ async function startServer() {
     if (emp && status === 'Offline') {
       disconnect(store.db, emp);
       activeLanSessions.delete(emp.id);
-      io.to('administrators').emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     } else if (emp && !closed && status !== 'Offline') {
       emp.currentStatus = status;
       emp.lastSyncAt = now;
@@ -3580,11 +3365,11 @@ async function startServer() {
       activeSession.lastFrameDataUrl = frameDataUrl;
     }
     persist();
-    io.to('administrators').emit('monitoring:session_updated', activeSession);
+    io.to('monitoring-owners').emit('monitoring:session_updated', activeSession);
     res.json({ ok: true, timestamp: now });
   });
 
-  app.post('/api/application-categories', requireAdminAuth, (req, res) => {
+  app.post('/api/application-categories', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as Partial<ApplicationCategory>;
     if (!body.applicationName || !body.executableName) {
@@ -3648,7 +3433,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.patch('/api/application-categories/:id', requireAdminAuth, (req, res) => {
+  app.patch('/api/application-categories/:id', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const cat = store.db.applicationCategories.find((c) => c.id === req.params.id);
     if (!cat) {
@@ -3695,7 +3480,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.delete('/api/application-categories/:id', requireAdminAuth, (req, res) => {
+  app.delete('/api/application-categories/:id', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const catIndex = store.db.applicationCategories.findIndex((c) => c.id === req.params.id);
     if (catIndex === -1) {
@@ -3737,7 +3522,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.post('/api/timesheets/:id/correct', requireAdminAuth, (req, res) => {
+  app.post('/api/timesheets/:id/correct', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const ts = store.db.timesheets.find((t) => t.id === req.params.id);
     if (!ts) {
@@ -3796,7 +3581,7 @@ async function startServer() {
     res.json(store.db);
   });
 
-  app.post('/api/attendance/:id/correct', requireAdminAuth, (req, res) => {
+  app.post('/api/attendance/:id/correct', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const att = store.db.attendanceRecords.find((a) => a.id === req.params.id);
     if (!att) {
@@ -3836,7 +3621,7 @@ async function startServer() {
   });
 
   // Authorized Live Screen Monitoring Sessions (Never Simulates a Connection When Agent is Offline)
-  app.post('/api/monitoring/sessions', requireAdminAuth, (req, res) => {
+  app.post('/api/monitoring/sessions', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const { employeeId, purposeReason } = req.body as {
       employeeId?: string;
@@ -3890,6 +3675,10 @@ async function startServer() {
       dev.hostname = lanSess.hostname;
     }
 
+    if (!dev.isAuthorized || dev.enrollmentStatus !== 'Active' || !dev.screenStreamAllowed) {
+      res.status(403).json({error:'Monitoring is unavailable for this device.'});
+      return;
+    }
     // If employee is actively connected on LAN or shift tracker is active, mark device online
     if (emp.currentStatus !== 'Offline' || activeLanSessions.has(emp.id)) {
       dev.isOnline = true;
@@ -3950,11 +3739,11 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.to('administrators').emit('monitoring:session_updated', session);
+    io.to('monitoring-owners').emit('monitoring:session_updated', session);
     res.json({ session, db: store.db });
   });
 
-  app.post('/api/monitoring/sessions/:id/stop', requireAdminAuth, (req, res) => {
+  app.post('/api/monitoring/sessions/:id/stop', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const session = store.db.monitoringSessions.find((s) => s.id === req.params.id);
     if (!session) {
@@ -3994,24 +3783,28 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.to('administrators').emit('monitoring:session_updated', session);
+    io.to('monitoring-owners').emit('monitoring:session_updated', session);
     res.json(store.db);
   });
 
-  app.post('/api/monitoring/sessions/:id/frame', (req, res) => {
+  app.post('/api/monitoring/sessions/:id/frame', requireDeviceAuth, (req, res) => {
     const { frameDataUrl } = req.body as { frameDataUrl: string };
     const session = store.db.monitoringSessions.find((s) => s.id === req.params.id && s.status === 'Active');
-    if (session && frameDataUrl) {
+    if (!session || session.deviceId !== (req as Request & {authenticatedDevice: Device}).authenticatedDevice.id) {
+      res.status(403).json({error:'Device does not own this monitoring session.'});
+      return;
+    }
+    if (frameDataUrl) {
       session.lastFrameDataUrl = frameDataUrl;
       session.lastFrameAt = new Date().toISOString();
       persist();
-      io.to('administrators').emit('monitoring:session_updated', session);
+      io.to('monitoring-owners').emit('monitoring:session_updated', session);
     }
     res.json({ success: true });
   });
 
   // Organization Settings Update
-  app.put('/api/organization', requireAdminAuth, (req, res) => {
+  app.put('/api/organization', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const updates = req.body;
     if (!validSchedule({ ...store.db.organization, ...updates })) {
@@ -4081,7 +3874,7 @@ async function startServer() {
 
   // 6. SELF-HOSTED DATABASE BACKUP & RESTORE
   // ==========================================================================
-  app.get('/api/database/backup', requireAdminAuth, (req, res) => {
+  app.get('/api/database/backup', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const format = (req.query.format as string) === 'json' ? 'json' : 'sql';
     const dateStamp = businessDate(Date.now(), store.db.organization);
@@ -4185,10 +3978,11 @@ async function startServer() {
     };
     store.credentials = [];
     store.deviceCredentials = [];
+    store.employeeCredentials = [];
     revokeSessions();
     activeLanSessions.clear();
     saveDatabaseToDiskSync(store);
-    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     io.to('administrators').emit('database:reset', { success: true });
     console.log('[Database] Workspace factory reset executed. All records cleared.');
     res.json({ success: true, message: 'All workspace data, employees, and sessions have been reset.' });

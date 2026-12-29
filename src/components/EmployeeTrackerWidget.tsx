@@ -40,6 +40,8 @@ export interface EmployeeSessionData {
   departmentName: string;
   designation: string;
   serverUrl: string;
+  shiftToken?: string;
+  shutdownToken?: string;
   sessionStartedAt: string;
   schedule?: Schedule;
   businessDate?: string;
@@ -241,6 +243,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       });
       window.electronAPI?.updateTrayStatus({
         employeeId: session.id,
+        shiftToken: session.shiftToken, shutdownToken: session.shutdownToken,
         sessionStartedAt: session.sessionStartedAt,
         employeeName: session.name,
         employeeCode: session.employeeCode,
@@ -471,6 +474,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           employeeId: session.id,
           employeeName: session.name,
           employeeCode: session.employeeCode,
+          shiftToken: session.shiftToken, shutdownToken: session.shutdownToken,
           sessionStartedAt: session.sessionStartedAt,
           activeSeconds: activeSecondsRef.current, idleSeconds: idleSecondsRef.current, breakSeconds: breakSecondsRef.current,
           lanInput: lanInput.current,
@@ -492,6 +496,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
               signal: controller.signal,
               body: JSON.stringify({
                 employeeId: session.id,
+                shiftToken: session.shiftToken,
                 status: reportStatus,
                 durationSeconds: deltaSec,
                 lanInput: lanInput.current,
@@ -512,7 +517,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
               }),
             });
             if (disposed || endingRef.current) return;
-            if (res.status === 409) {
+            if ([401,403,409].includes(res.status)) {
               endingRef.current = true;
               onLogout();
               return;
@@ -633,6 +638,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             employeeId: session.id,
+            shiftToken: session.shiftToken,
             status: nextStatus,
             lanInput: lanInput.current,
             durationSeconds: 0,
@@ -669,7 +675,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       if (local) {
         const response = await fetch(targetUrl + '/api/employee/lan-disconnect', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...end, lanInput: lanInput.current }), signal: AbortSignal.timeout(5000), keepalive: true,
+          body: JSON.stringify({ ...end, shiftToken: session.shiftToken, lanInput: lanInput.current }), signal: AbortSignal.timeout(5000), keepalive: true,
         });
         if (!response.ok || !(await response.json()).confirmed) throw new Error('Shift end not acknowledged');
         if (compCode) void sendCloudEnd();
