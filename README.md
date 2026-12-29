@@ -35,9 +35,17 @@
 
 The running server saves to `office-boy-relational-db.json` in `OBT_DATA_DIR` or the working directory's `data` folder. Packaged Electron uses its user data folder's `data` directory. Use a single server per directory on a local filesystem supporting hard links and atomic replacement. Each save synchronously writes and flushes a temporary file before publishing it. Large workspaces may experience increased latency.
 
-The first changed save checkpoints both the original and updated state. Later snapshots capture the previous primary before the first changed save after restart or after 15 minutes. In-app restore and factory reset also checkpoint the previous state. The newest five local snapshots are retained in the adjacent `.json.backups` folder. Once snapshots exist, startup uses the primary exclusively. An unreadable or missing primary stops startup. Legacy copies are no longer updated.
+The first changed save checkpoints both the original and updated state. Later snapshots capture the previous primary before the first changed save after restart or after 15 minutes. Factory reset also checkpoints the previous state. The newest five local snapshots are retained in the adjacent `.json.backups` folder. Once snapshots exist, startup uses the primary exclusively. An unreadable or missing primary stops startup. Legacy copies are no longer updated.
 
 Snapshots contain sensitive records and credential hashes, including pre-reset data. Restrict access to the host account and maintain protected off-device copies. Checksums detect accidental changes and do not authenticate a backup. A settings SQL export or business JSON export alone cannot recover this installation.
+
+### Workspace backup and restore
+
+In Settings → Admins & DB Backup, download a JSON export for this workspace. It contains sensitive employee data. Store it securely off the host. Use SQL exports only with PostgreSQL tooling. The built-in restore accepts versioned JSON exports up to 100 MiB for the same organization. Older unverified JSON files are rejected. Do not discard them.
+
+The host checks at startup and every 15 minutes. After initial setup it saves the first available copy each calendar day in the organization timezone. A stopped host cannot back up missed days. The local folder keeps up to 30 daily copies and 5 safety copies per organization, separate from the five rolling checkpoints. A disk failure can affect all local copies.
+
+Only a Super Admin can select a local archive or upload a JSON export. Pause tracking and cloud sync activity before restoring. Confirm the selection to replace business records. A verified safety copy of the current disk state is required before replacement. The app keeps current organization settings, administrator accounts, audit history and existing employee passwords and PINs. It clears resume approvals, ends screen monitoring and disconnects sessions. Sign back in and verify data before reconnecting clients. Cloud records are outside this rollback. For a damaged primary or full recovery including credential hashes, use offline recovery below.
 
 ### Offline recovery with Node 24+
 
@@ -46,7 +54,7 @@ Snapshots contain sensitive records and credential hashes, including pre-reset d
 3. Select the correct snapshot and run `node scripts/recover-database.mjs "<absolute path to office-boy-relational-db.json>" "<snapshot filename>" --restore`. This rolls back all later records and credentials. Any existing primary is preserved as a separate `.before-recovery-*` file.
 4. Restart in isolation. Verify attendance and administrator access and review credentials and device authorizations before reconnecting clients.
 
-Run `node tests/storage-durability.mjs` to exercise interrupted writes and offline recovery using disposable data.
+Run `npm test` with Node 24+ from the repository root for the regression suite. Tests use disposable directories, a controlled clock and simulated transports. Before release, run `npm run lint`, `npm run build` and `npm run build:server` with dependencies installed. On a disposable Windows installation verify manual export, cancellation, restore and sign-in. Test a LAN outage and shutdown followed by admin-approved resume, then repeat with a test Firebase project.
 
 ## 3. Running Locally
 
