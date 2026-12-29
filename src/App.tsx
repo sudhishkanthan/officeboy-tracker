@@ -647,7 +647,7 @@ export default function App() {
                   idleSeconds: Math.max(w.idleSeconds, safeI),
                   breakSeconds: Math.max(w.breakSeconds, safeB),
                   lastActivityAt: lastPingAt || w.lastActivityAt,
-                  status: status === 'Offline' ? 'Completed' : status,
+                  status: status === 'Offline' ? w.status : status,
                 }
               : w
           ),
@@ -660,7 +660,7 @@ export default function App() {
                   breakSeconds: Math.max(t.breakSeconds, safeB),
                   totalTrackedSeconds: Math.max(t.totalTrackedSeconds, total),
                   lastActivityAt: lastPingAt || t.lastActivityAt,
-                  calculationStatus: status === 'Offline' ? 'Finalized' : 'In Progress',
+                  calculationStatus: t.calculationStatus,
                 }
               : t
           ),
@@ -777,7 +777,7 @@ export default function App() {
             if (c.username && localEmp.username && c.username.toLowerCase() === localEmp.username.toLowerCase()) return true;
             return false;
           });
-          if (cloudMatch && cloudMatch.lastSyncAt) {
+          if (cloudMatch?.lastSyncAt && cloudMatch.lastSyncAt > (localEmp.lastSyncAt || '')) {
             const { alive, adminClockPingIso } = checkPingAlive(
               `emp_${localEmp.id}`,
               cloudMatch.lastSyncAt.slice(0, 10),
@@ -809,8 +809,8 @@ export default function App() {
         for (const cs of cloudSessions) {
           const targetDate = cs.date || cs.sessionStartedAt?.slice(0, 10) || today;
           const pingKey = `sess_${cs.employeeCode || cs.email || cs.employeeId}`;
-          const { alive, adminClockPingIso } = checkPingAlive(pingKey, targetDate, cs.lastPingAt, cs.status);
-          const isStalePreviousDay = targetDate < today;
+          const { alive } = checkPingAlive(pingKey, targetDate, cs.lastPingAt, cs.status);
+
           const effectiveStatus = alive ? cs.status : 'Offline';
 
           // Identify local employee using LIVE ref (never stale closure)
@@ -823,216 +823,24 @@ export default function App() {
 
           if (!localEmp) continue;
 
-          // Only forward GENUINELY ALIVE remote heartbeats (with Admin-clock ping timestamp so clock skew NEVER kills live tracking!)
-          if (alive) {
-            try {
-              await apiFetch('/api/employee/lan-status', {
-                method: 'POST',
-                body: JSON.stringify({
-                  employeeId: localEmp.id,
-                  status: effectiveStatus,
-                  durationSeconds: 0,
-                  sessionStartedAt: cs.sessionStartedAt,
-                  activeSeconds: typeof cs.activeSeconds === 'number' ? cs.activeSeconds : undefined,
-                  idleSeconds: cs.idleSeconds || 0,
-                  lastPingAt: adminClockPingIso,
-                  source: 'firebase',
-                  activeApplication: cs.activeApplication,
-                  executableName: cs.executableName,
-                  windowTitle: cs.windowTitle,
-                  hostname: cs.hostname,
-                }),
-              });
-            } catch (err) {
-              console.warn('[Remote Session Sync Notice]', err);
-            }
+          // Let the server reconcile live events before updating attendance on screen.
+          const ended = cs.status === 'Offline' && cs.endedAt;
+          if (!alive && !ended) continue;
+          try {
+            await apiFetch(ended ? '/api/employee/lan-disconnect' : '/api/employee/lan-status', {
+              method: 'POST',
+              body: JSON.stringify({
+                employeeId: localEmp.id, status: effectiveStatus, source: 'firebase',
+                reason: ended ? 'end-shift' : undefined, endedAt: cs.endedAt,
+                sessionStartedAt: cs.sessionStartedAt, lastPingAt: cs.lastPingAt,
+                activeSeconds: cs.activeSeconds, idleSeconds: cs.idleSeconds, breakSeconds: cs.breakSeconds,
+                durationSeconds: 0, hostname: cs.hostname, activeApplication: cs.activeApplication,
+                executableName: cs.executableName, windowTitle: cs.windowTitle,
+              }),
+            });
+          } catch (err) {
+            console.warn('[Remote Session Sync Notice]', err);
           }
-
-          // Directly update in-memory React state for instantaneous UI responsiveness
-          setDb((prev) => {
-            if (!prev) return prev;
-            const realPingAt = alive ? adminClockPingIso : cs.lastPingAt;
-            const updatedEmployees = prev.employees.map((e) =>
-              e.id === localEmp.id
-                ? {
-                    ...e,
-                    currentStatus: effectiveStatus,
-                    lastSyncAt: realPingAt && realPingAt > (e.lastSyncAt || '') ? realPingAt : e.lastSyncAt,
-                    lastActiveExe: alive ? (cs.activeApplication || e.lastActiveExe) : e.lastActiveExe,
-                  }
-                : e
-            );
-
-            // Use explicit activeSeconds from client (never inflate by double-counting idle!)
-            const idleSec = Math.max(0, Math.round(cs.idleSeconds || 0));
-            const activeSec = typeof cs.activeSeconds === 'number'
-              ? Math.max(0, Math.round(cs.activeSeconds))
-              : Math.max(0, Math.round((cs.totalElapsedSeconds || 0) - idleSec));
-            const totalSec = activeSec + idleSec;
-
-            // Ensure Attendance record is PRESENT
-            let updatedAttendance = [...prev.attendanceRecords];
-            const attIndex = updatedAttendance.findIndex((a) => a.employeeId === localEmp.id && a.date === targetDate);
-            const resolvedLogoutAt = !alive ? (cs.lastPingAt || cs.sessionStartedAt || now) : null;
-            if (attIndex >= 0) {
-              const cur = updatedAttendance[attIndex];
-              const nextActive = Math.max(cur.activeSeconds, activeSec);
-              const nextIdle = Math.max(cur.idleSeconds, idleSec);
-              updatedAttendance[attIndex] = {
-                ...cur,
-                status: 'Present',
-                activeSeconds: nextActive,
-                idleSeconds: nextIdle,
-                totalTrackedSeconds: nextActive + nextIdle + (cur.breakSeconds || 0),
-                lastLogoutAt: alive ? null : (cur.lastLogoutAt || resolvedLogoutAt),
-                updatedAt: now,
-              };
-            } else {
-              updatedAttendance.unshift({
-                id: `att_cloud_${Date.now()}_${localEmp.id}`,
-                employeeId: localEmp.id,
-                date: targetDate,
-                status: 'Present',
-                firstLoginAt: cs.sessionStartedAt || cs.lastPingAt || now,
-                lastLogoutAt: resolvedLogoutAt,
-                totalTrackedSeconds: totalSec,
-                activeSeconds: activeSec,
-                idleSeconds: idleSec,
-                breakSeconds: 0,
-                lateMinutes: 0,
-                earlyLeaveMinutes: 0,
-                correctedByAdminId: null,
-                correctionNote: null,
-                isDemoRecord: false,
-                updatedAt: now,
-              });
-            }
-
-            // Ensure Work Session is ACTIVE (or Completed if Offline/stale/previous day)
-            let updatedWorkSessions = [...prev.workSessions];
-            const wsIndex = updatedWorkSessions.findIndex((w) => w.employeeId === localEmp.id && w.date === targetDate);
-            const resolvedWsStatus: 'Active' | 'Idle' | 'On Break' | 'Completed' =
-              !alive || effectiveStatus === 'Offline' ? 'Completed' : effectiveStatus;
-            if (wsIndex >= 0) {
-              const cur = updatedWorkSessions[wsIndex];
-              updatedWorkSessions[wsIndex] = {
-                ...cur,
-                status: resolvedWsStatus,
-                systemLogoutAt: alive ? null : (cur.systemLogoutAt || resolvedLogoutAt),
-                activeSeconds: Math.max(cur.activeSeconds, activeSec),
-                idleSeconds: Math.max(cur.idleSeconds, idleSec),
-                lastActivityAt: cs.lastPingAt && cs.lastPingAt > (cur.lastActivityAt || '') ? cs.lastPingAt : cur.lastActivityAt,
-              };
-            } else {
-              updatedWorkSessions.unshift({
-                id: `ws_cloud_${Date.now()}_${localEmp.id}`,
-                employeeId: localEmp.id,
-                deviceId: localEmp.assignedDeviceId || null,
-                date: targetDate,
-                systemLoginAt: cs.sessionStartedAt || cs.lastPingAt || now,
-                systemLogoutAt: resolvedLogoutAt,
-                firstActivityAt: cs.sessionStartedAt || cs.lastPingAt || now,
-                lastActivityAt: cs.lastPingAt || cs.sessionStartedAt || now,
-                activeSeconds: activeSec,
-                idleSeconds: idleSec,
-                breakSeconds: 0,
-                offlineSeconds: 0,
-                keyboardEventsCount: 0,
-                mouseEventsCount: 0,
-                status: resolvedWsStatus,
-                isDemoRecord: false,
-              });
-            }
-
-            // Ensure Timesheet Record is present and active/finalized
-            let updatedTimesheets = [...(prev.timesheets || [])];
-            const tsIndex = updatedTimesheets.findIndex((t) => t.employeeId === localEmp.id && t.date === targetDate);
-            const resolvedCalcStatus = !alive ? 'Finalized' : 'In Progress';
-            if (tsIndex >= 0) {
-              const cur = updatedTimesheets[tsIndex];
-              const nextActive = Math.max(cur.activeSeconds, activeSec);
-              const nextIdle = Math.max(cur.idleSeconds, idleSec);
-              updatedTimesheets[tsIndex] = {
-                ...cur,
-                activeSeconds: nextActive,
-                idleSeconds: nextIdle,
-                totalTrackedSeconds: nextActive + nextIdle + (cur.breakSeconds || 0),
-                systemLogoutAt: alive ? null : (cur.systemLogoutAt || resolvedLogoutAt),
-                lastActivityAt: cs.lastPingAt && cs.lastPingAt > (cur.lastActivityAt || '') ? cs.lastPingAt : cur.lastActivityAt,
-                attendanceStatus: 'Present',
-                calculationStatus: resolvedCalcStatus,
-                updatedAt: now,
-              };
-            } else {
-              updatedTimesheets.unshift({
-                id: `ts_cloud_${Date.now()}_${localEmp.id}`,
-                employeeId: localEmp.id,
-                date: targetDate,
-                systemLoginAt: cs.sessionStartedAt || cs.lastPingAt || now,
-                systemLogoutAt: resolvedLogoutAt,
-                firstActivityAt: cs.sessionStartedAt || cs.lastPingAt || now,
-                lastActivityAt: cs.lastPingAt || cs.sessionStartedAt || now,
-                totalTrackedSeconds: totalSec,
-                activeSeconds: activeSec,
-                idleSeconds: idleSec,
-                breakSeconds: 0,
-                offlineSeconds: 0,
-                sessionCount: 1,
-                attendanceStatus: 'Present',
-                calculationStatus: resolvedCalcStatus,
-                correctedByAdminId: null,
-                correctionReason: null,
-                isDemoRecord: false,
-                updatedAt: now,
-              });
-            }
-
-            // Ensure Device record reflects the connecting workstation's actual computer name
-            let updatedDevices = [...prev.devices];
-            if (cs.hostname) {
-              const remoteHost = cs.hostname.trim().toUpperCase();
-              const devIndex = updatedDevices.findIndex(
-                (d) => d.id === localEmp.assignedDeviceId || d.employeeId === localEmp.id
-              );
-              if (devIndex >= 0) {
-                updatedDevices[devIndex] = {
-                  ...updatedDevices[devIndex],
-                  hostname: remoteHost,
-                  isOnline: alive,
-                  lastHeartbeatAt: cs.lastPingAt || updatedDevices[devIndex].lastHeartbeatAt,
-                };
-              } else if (!isStalePreviousDay) {
-                const newDev = {
-                  id: `dev_cloud_${localEmp.id}`,
-                  organizationId: prev.organization?.id || '',
-                  employeeId: localEmp.id,
-                  deviceCode: `WIN-WS-${101 + updatedDevices.length}`,
-                  hostname: remoteHost,
-                  osVersion: 'Windows 11 Enterprise x64',
-                  agentVersion: 'v2.4.0',
-                  enrollmentTokenPreview: 'obt_enroll_active',
-                  enrollmentStatus: 'Active' as const,
-                  isAuthorized: true,
-                  isOnline: alive,
-                  screenStreamAllowed: true,
-                  lastHeartbeatAt: cs.lastPingAt || now,
-                  enrolledAt: now,
-                  ipAddress: 'Remote Client',
-                  createdAt: now,
-                };
-                updatedDevices.push(newDev);
-              }
-            }
-
-            return {
-              ...prev,
-              employees: updatedEmployees,
-              devices: updatedDevices,
-              attendanceRecords: updatedAttendance,
-              workSessions: updatedWorkSessions,
-              timesheets: updatedTimesheets,
-            };
-          });
         }
       });
     }
@@ -1043,7 +851,7 @@ export default function App() {
     };
   }, [authToken, db?.organization?.companyCode]);
 
-  // Client-side 15s watchdog sweep: immediately flip any employee/session >90s without a heartbeat to Offline/Finalized
+  // Client-side 15s watchdog sweep: show disconnected devices without changing attendance
   useEffect(() => {
     if (!authToken) return;
     const sweep = () => {
@@ -1075,43 +883,12 @@ export default function App() {
           return d;
         });
 
-        const nextWorkSessions = prev.workSessions.map((ws) => {
-          if (ws.status !== 'Completed') {
-            const lastMs = ws.lastActivityAt ? new Date(ws.lastActivityAt).getTime() : 0;
-            if (!lastMs || nowMs - lastMs > 90_000 || ws.date < todayIso) {
-              changed = true;
-              return {
-                ...ws,
-                status: 'Completed' as const,
-                systemLogoutAt: ws.systemLogoutAt || ws.lastActivityAt || ws.firstActivityAt,
-              };
-            }
-          }
-          return ws;
-        });
-
-        const nextTimesheets = prev.timesheets.map((ts) => {
-          if (ts.calculationStatus === 'In Progress') {
-            const lastMs = ts.lastActivityAt ? new Date(ts.lastActivityAt).getTime() : 0;
-            if (!lastMs || nowMs - lastMs > 90_000 || ts.date < todayIso) {
-              changed = true;
-              return {
-                ...ts,
-                calculationStatus: 'Finalized' as const,
-                systemLogoutAt: ts.systemLogoutAt || ts.lastActivityAt || ts.firstActivityAt,
-              };
-            }
-          }
-          return ts;
-        });
-
         if (!changed) return prev;
         return {
           ...prev,
           employees: nextEmployees,
           devices: nextDevices,
-          workSessions: nextWorkSessions,
-          timesheets: nextTimesheets,
+
         };
       });
     };
@@ -1158,7 +935,9 @@ export default function App() {
             cs.status !== 'Offline' &&
             pingMs > 0 &&
             Date.now() - pingMs <= 90_000;
-          const histLogout = isHistAlive ? null : (cs.lastPingAt || cs.sessionStartedAt || targetDate);
+          const histLogout = cs.status === 'Offline' && cs.endedAt ? cs.endedAt : null;
+          // Server records own the current day and all previously reconciled shifts.
+          if (targetDate === todayIso || prev.workSessions.some(w => w.employeeId === localEmp.id && w.date === targetDate)) continue;
 
           // Ingest into Attendance
           const attIndex = updatedAttendance.findIndex((a) => a.employeeId === localEmp.id && a.date === targetDate);
@@ -1197,7 +976,7 @@ export default function App() {
           // Ingest into WorkSessions
           const wsIndex = updatedWorkSessions.findIndex((w) => w.employeeId === localEmp.id && w.date === targetDate);
           const histWsStatus: 'Active' | 'Idle' | 'On Break' | 'Completed' =
-            !isHistAlive || cs.status === 'Offline' ? 'Completed' : cs.status;
+            histLogout ? 'Completed' : cs.status === 'Offline' ? 'Active' : cs.status;
           if (wsIndex >= 0) {
             const cur = updatedWorkSessions[wsIndex];
             updatedWorkSessions[wsIndex] = {
@@ -1240,7 +1019,7 @@ export default function App() {
               idleSeconds: nextIdle,
               totalTrackedSeconds: nextActive + nextIdle + (cur.breakSeconds || 0),
               systemLogoutAt: isHistAlive ? null : (cur.systemLogoutAt || histLogout),
-              calculationStatus: isHistAlive ? 'In Progress' : 'Finalized',
+              calculationStatus: histLogout ? 'Finalized' : 'In Progress',
             };
           } else {
             updatedTimesheets.push({
@@ -1258,7 +1037,7 @@ export default function App() {
               offlineSeconds: 0,
               sessionCount: 1,
               attendanceStatus: 'Present',
-              calculationStatus: isHistAlive ? 'In Progress' : 'Finalized',
+              calculationStatus: histLogout ? 'Finalized' : 'In Progress',
               correctedByAdminId: null,
               correctionReason: null,
               isDemoRecord: false,

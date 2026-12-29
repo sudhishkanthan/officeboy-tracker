@@ -1,3 +1,4 @@
+import { disconnect, finishDay, reopenDay, timeoutMs } from './src/server/attendance.ts';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import fs from 'fs';
@@ -1124,6 +1125,7 @@ async function startServer() {
     }
 
     const today = now.slice(0, 10);
+    reopenDay(store.db, emp.id, now);
     let att = store.db.attendanceRecords.find((a) => a.employeeId === emp!.id && a.date === today);
     if (!att) {
       att = {
@@ -1929,8 +1931,7 @@ async function startServer() {
       dev.ipAddress = clientIp;
     }
 
-    // Finalize any unclosed shifts from previous days so they never continue into today
-    finalizeStalePreviousDaySessions();
+    const resumed = reopenDay(store.db, emp.id, now);
 
     // Ensure attendance record exists for today
     let att = store.db.attendanceRecords.find((a) => a.employeeId === emp.id && a.date === today);
@@ -1965,6 +1966,7 @@ async function startServer() {
         deviceId: dev.id,
         date: today,
         systemLoginAt: now,
+        connectionStartedAt: now,
         systemLogoutAt: null,
         firstActivityAt: now,
         lastActivityAt: now,
@@ -1978,6 +1980,7 @@ async function startServer() {
         isDemoRecord: false,
       };
       store.db.workSessions.push(newWs);
+      ws = newWs;
     } else {
       ws.deviceId = dev.id;
       ws.lastActivityAt = now;
@@ -2033,28 +2036,29 @@ async function startServer() {
       clientIp
     );
 
-    // Timeline event: SESSION_STARTED
-    const sessionStartEv: ActivityEvent = {
-      id: `ev_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      employeeId: emp.id,
-      workSessionId: ws ? ws.id : null,
-      date: today,
-      timestamp: now,
-      eventType: 'SESSION_STARTED',
-      description: `Shift session started for ${emp.name} via Local LAN (${clientIp})`,
-      applicationName: 'Office Boy Tracker',
-      executableName: 'Office Boy Tracker.exe',
-      durationSeconds: 0,
-      keyboardEventsCount: 0,
-      mouseEventsCount: 0,
-      isDemoRecord: false,
-    };
-    store.db.activityEvents.unshift(sessionStartEv);
-    if (store.db.activityEvents.length > 500) {
-      store.db.activityEvents = store.db.activityEvents.slice(0, 500);
+    if (!resumed) {
+      // Timeline event: SESSION_STARTED
+      const sessionStartEv: ActivityEvent = {
+        id: `ev_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        employeeId: emp.id,
+        workSessionId: ws ? ws.id : null,
+        date: today,
+        timestamp: now,
+        eventType: 'SESSION_STARTED',
+        description: `Shift session started for ${emp.name} via Local LAN (${clientIp})`,
+        applicationName: 'Office Boy Tracker',
+        executableName: 'Office Boy Tracker.exe',
+        durationSeconds: 0,
+        keyboardEventsCount: 0,
+        mouseEventsCount: 0,
+        isDemoRecord: false,
+      };
+      store.db.activityEvents.unshift(sessionStartEv);
+      if (store.db.activityEvents.length > 500) {
+        store.db.activityEvents = store.db.activityEvents.slice(0, 500);
+      }
+      io.to('administrators').emit('activity:event_created', sessionStartEv);
     }
-    io.to('administrators').emit('activity:event_created', sessionStartEv);
-
     persist();
     io.to('administrators').emit('employee:lan_connected', { employeeId: emp.id, lanIp: clientIp, employeeName: emp.name });
     io.to('administrators').emit('state:refreshed', store.db);
@@ -2083,7 +2087,7 @@ async function startServer() {
       windowTitle,
       mouseClicks = 0,
       keyboardEvents = 0,
-      idleSeconds = 0,
+      idleSeconds,
       openApplications = [],
       hostname,
       deviceHostname,
@@ -2117,8 +2121,8 @@ async function startServer() {
     const emp = store.db.employees.find((e) => {
       if (e.id === employeeId || e.id.toLowerCase() === cleanId) return true;
       if (e.employeeCode && (e.employeeCode === employeeId || e.employeeCode.toLowerCase() === cleanId)) return true;
-      if (e.email && (e.email.toLowerCase() === cleanId || cleanId.includes(e.email.toLowerCase()))) return true;
-      if (e.username && (e.username.toLowerCase() === cleanId || cleanId.includes(e.username.toLowerCase()))) return true;
+      if (e.email && e.email.toLowerCase() === cleanId) return true;
+      if (e.username && e.username.toLowerCase() === cleanId) return true;
       return false;
     });
     if (!emp) {
@@ -2129,30 +2133,38 @@ async function startServer() {
     const now = new Date().toISOString();
     const nowMs = new Date(now).getTime();
     const today = now.slice(0, 10);
-    // Preserve genuine remote heartbeat timestamp when forwarded from Firebase so stale sessions NEVER look newly alive!
-    const validClientPing =
-      clientLastPingAt && !isNaN(new Date(clientLastPingAt).getTime())
-        ? clientLastPingAt
-        : null;
-    const effectiveLastPingAt = source === 'firebase' && validClientPing ? validClientPing : now;
-    const effectiveLastPingMs = new Date(effectiveLastPingAt).getTime();
-    const isStalePing = nowMs - effectiveLastPingMs > 90_000 || effectiveLastPingAt.slice(0, 10) !== today;
-    const effectiveStatus: EmployeeActivityStatus = isStalePing ? 'Offline' : status;
-
-    // Never carry over a previous day's sessionStartedAt into today's session
-    const parsedLoginValid = sessionStartedAt && !isNaN(new Date(sessionStartedAt).getTime());
-    const effectiveLoginAt =
-      parsedLoginValid && sessionStartedAt!.slice(0, 10) === today
-        ? sessionStartedAt!
-        : effectiveLastPingAt;
-
-    const prevStatus = emp.currentStatus;
-    if (effectiveLastPingAt >= (emp.lastSyncAt || '') || effectiveStatus === 'Offline') {
-      emp.currentStatus = effectiveStatus;
-      if (effectiveLastPingAt > (emp.lastSyncAt || '')) {
-        emp.lastSyncAt = effectiveLastPingAt;
-      }
+    const cloud = source === 'firebase';
+    const incoming = clientLastPingAt ? Date.parse(clientLastPingAt) : NaN;
+    const pingMs = cloud ? incoming : nowMs;
+    const targetDate = today;
+    const existing = store.db.workSessions.find(w => w.employeeId === emp.id && w.date === today);
+    const loginMs = sessionStartedAt ? Date.parse(sessionStartedAt) : NaN;
+    const stale = !Number.isFinite(pingMs) || pingMs > nowMs + 5000 || nowMs - pingMs > timeoutMs ||
+      (cloud && pingMs <= Date.parse(emp.lastSyncAt || '')) ||
+      (!cloud && Number.isFinite(incoming) && incoming <= Date.parse(existing?.lastClientPingAt || '')) ||
+      (existing?.connectionStartedAt && loginMs < Date.parse(existing.connectionStartedAt)) ||
+      (cloud && new Date(pingMs).toISOString().slice(0,10) !== today) ||
+      (existing?.systemLogoutAt && !(loginMs > Date.parse(existing.systemLogoutAt) && loginMs <= pingMs));
+    if (stale || !['Active', 'Idle', 'On Break', 'Offline'].includes(status)) {
+      res.json({ success: true, ignored: true });
+      return;
     }
+    if (status === 'Offline') {
+      disconnect(store.db, emp);
+      activeLanSessions.delete(emp.id);
+      persist();
+      io.to('administrators').emit('state:refreshed', store.db);
+      res.json({ success: true });
+      return;
+    }
+    const effectiveStatus = status;
+    const effectiveLastPingAt = new Date(Math.min(pingMs, nowMs)).toISOString();
+    const effectiveLoginAt = Number.isFinite(loginMs) && loginMs <= pingMs &&
+      new Date(loginMs).toISOString().slice(0,10) === today ? new Date(loginMs).toISOString() : effectiveLastPingAt;
+    if (existing?.systemLogoutAt) reopenDay(store.db, emp.id, effectiveLoginAt);
+    const prevStatus = emp.currentStatus;
+    emp.currentStatus = effectiveStatus;
+    emp.lastSyncAt = effectiveLastPingAt;
 
     const rawIp =
       req.headers['x-forwarded-for']?.toString().split(',')[0].trim() ||
@@ -2162,24 +2174,17 @@ async function startServer() {
     const clientIp = rawIp.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
 
     const lanSess = activeLanSessions.get(emp.id);
-    const lastPingMs = lanSess?.lastPingAt ? new Date(lanSess.lastPingAt).getTime() : 0;
 
     const clicksCount = Math.max(0, Number(mouseClicks) || 0);
     const keysCount = Math.max(0, Number(keyboardEvents) || 0);
 
     // Track whether client provided exact active/idle/break counters (safe monotonic reconciliation for BOTH lan & firebase)
-    const isFirebaseAbsolute = source === 'firebase' && typeof clientActiveSeconds === 'number';
     const hasClientActive = typeof clientActiveSeconds === 'number' && clientActiveSeconds >= 0 && clientActiveSeconds <= 86400;
     const hasClientIdle = typeof idleSeconds === 'number' && idleSeconds >= 0 && idleSeconds <= 86400;
     const hasClientBreak = typeof clientBreakSeconds === 'number' && clientBreakSeconds >= 0 && clientBreakSeconds <= 86400;
 
-    let durSec = isStalePing ? 0 : Math.max(0, Math.min(60, Number(durationSeconds) || 4));
-    if (!isFirebaseAbsolute && !isStalePing && lastPingMs > 0 && effectiveLastPingMs > lastPingMs) {
-      const elapsedSec = Math.round((effectiveLastPingMs - lastPingMs) / 1000);
-      if (elapsedSec >= 1 && elapsedSec <= 60) {
-        durSec = Math.max(durSec, elapsedSec);
-      }
-    }
+    // Daily counters already include the current interval and any sampled offline work.
+    const durSec = Math.max(0, Math.min(60, Number(durationSeconds) || 0));
 
     // Keep assigned device online and authorized (Recognize actual computer hostname!)
     const actualHostname = (hostname || deviceHostname || '').trim().toUpperCase();
@@ -2219,9 +2224,7 @@ async function startServer() {
       if (clientIp && clientIp !== '127.0.0.1') dev.ipAddress = clientIp;
     }
 
-    if (effectiveStatus === 'Offline') {
-      activeLanSessions.delete(emp.id);
-    } else if (lanSess) {
+    if (lanSess) {
       lanSess.currentStatus = effectiveStatus;
       lanSess.lastPingAt = effectiveLastPingAt;
       if (actualHostname) lanSess.hostname = actualHostname;
@@ -2242,8 +2245,6 @@ async function startServer() {
       });
     }
 
-    // Only write into the day matching effectiveLastPingAt (never bleed yesterday's ping into today!)
-    const targetDate = effectiveLastPingAt.slice(0, 10);
 
     // 1. Update Work Session (Record clicks & keystrokes accurately — NO double-counting!)
     let ws = store.db.workSessions.find((w) => w.employeeId === emp.id && w.date === targetDate);
@@ -2254,7 +2255,8 @@ async function startServer() {
         deviceId: dev ? dev.id : null,
         date: targetDate,
         systemLoginAt: effectiveLoginAt,
-        systemLogoutAt: effectiveStatus === 'Offline' ? effectiveLastPingAt : null,
+        connectionStartedAt: Number.isFinite(loginMs) ? new Date(loginMs).toISOString() : effectiveLoginAt,
+        systemLogoutAt: null,
         firstActivityAt: effectiveLoginAt,
         lastActivityAt: effectiveLastPingAt,
         activeSeconds: 0,
@@ -2263,7 +2265,7 @@ async function startServer() {
         offlineSeconds: 0,
         keyboardEventsCount: 0,
         mouseEventsCount: 0,
-        status: effectiveStatus === 'Offline' ? 'Completed' : effectiveStatus,
+        status: effectiveStatus,
         isDemoRecord: false,
       };
       store.db.workSessions.push(ws);
@@ -2277,42 +2279,22 @@ async function startServer() {
       }
     }
     const prevWsActive = ws.activeSeconds;
-    if (isFirebaseAbsolute) {
-      ws.activeSeconds = Math.max(ws.activeSeconds, Math.round(clientActiveSeconds!));
-      if (hasClientIdle) ws.idleSeconds = Math.max(ws.idleSeconds, Math.round(idleSeconds!));
-      if (hasClientBreak) ws.breakSeconds = Math.max(ws.breakSeconds, Math.round(clientBreakSeconds!));
-    } else {
-      if (effectiveStatus === 'Active') {
-        ws.activeSeconds += durSec;
-      } else if (effectiveStatus === 'Idle') {
-        ws.idleSeconds += durSec;
-      } else if (effectiveStatus === 'On Break') {
-        ws.breakSeconds += durSec;
-      }
-      // Monotonic catch-up from client's real active-ticked counters (prevents 3m vs 13m drift after throttling/blips!)
-      if (hasClientActive && clientActiveSeconds! > ws.activeSeconds) {
-        ws.activeSeconds = Math.round(clientActiveSeconds!);
-      }
-      if (hasClientIdle && idleSeconds! > ws.idleSeconds) {
-        ws.idleSeconds = Math.round(idleSeconds!);
-      }
-      if (hasClientBreak && clientBreakSeconds! > ws.breakSeconds) {
-        ws.breakSeconds = Math.round(clientBreakSeconds!);
-      }
-    }
+    if (!cloud && Number.isFinite(incoming)) ws.lastClientPingAt = new Date(incoming).toISOString();
+    if (hasClientActive) ws.activeSeconds = Math.max(ws.activeSeconds, Math.round(clientActiveSeconds!));
+    else if (!cloud && effectiveStatus === 'Active') ws.activeSeconds += durSec;
+    if (hasClientIdle) ws.idleSeconds = Math.max(ws.idleSeconds, Math.round(idleSeconds!));
+    else if (!cloud && effectiveStatus === 'Idle') ws.idleSeconds += durSec;
+    if (hasClientBreak) ws.breakSeconds = Math.max(ws.breakSeconds, Math.round(clientBreakSeconds!));
+    else if (!cloud && effectiveStatus === 'On Break') ws.breakSeconds += durSec;
     // Delta actually gained on activeSeconds this heartbeat (used to keep Productive/Neutral/Unproductive in sync for BOTH LAN & Firebase!)
-    const activeAppDeltaSec = isStalePing ? 0 : Math.min(60, Math.max(0, ws.activeSeconds - prevWsActive));
+    const activeAppDeltaSec = Math.min(60, Math.max(0, ws.activeSeconds - prevWsActive));
     ws.mouseEventsCount += clicksCount;
     ws.keyboardEventsCount += keysCount;
     if (effectiveLastPingAt > (ws.lastActivityAt || '')) {
       ws.lastActivityAt = effectiveLastPingAt;
     }
-    ws.status = effectiveStatus === 'Offline' ? 'Completed' : effectiveStatus;
-    if (effectiveStatus === 'Offline') {
-      ws.systemLogoutAt = ws.systemLogoutAt || effectiveLastPingAt;
-    } else {
-      ws.systemLogoutAt = null;
-    }
+    ws.status = effectiveStatus;
+    ws.systemLogoutAt = null;
 
     // 2. Update Attendance Record
     let att = store.db.attendanceRecords.find((a) => a.employeeId === emp.id && a.date === targetDate);
@@ -2323,7 +2305,7 @@ async function startServer() {
         date: targetDate,
         status: 'Present',
         firstLoginAt: effectiveLoginAt,
-        lastLogoutAt: effectiveStatus === 'Offline' ? effectiveLastPingAt : null,
+        lastLogoutAt: null,
         totalTrackedSeconds: 0,
         activeSeconds: 0,
         idleSeconds: 0,
@@ -2345,20 +2327,10 @@ async function startServer() {
         att.firstLoginAt = effectiveLoginAt;
       }
     }
-    if (isFirebaseAbsolute) {
-      att.activeSeconds = Math.max(att.activeSeconds, ws.activeSeconds);
-      att.idleSeconds = Math.max(att.idleSeconds, ws.idleSeconds);
-      att.breakSeconds = Math.max(att.breakSeconds, ws.breakSeconds);
-    } else {
-      att.activeSeconds = Math.max(att.activeSeconds, ws.activeSeconds);
-      att.idleSeconds = Math.max(att.idleSeconds, ws.idleSeconds);
-      att.breakSeconds = Math.max(att.breakSeconds, ws.breakSeconds);
-    }
-    if (effectiveStatus === 'Offline') {
-      att.lastLogoutAt = att.lastLogoutAt || effectiveLastPingAt;
-    } else {
-      att.lastLogoutAt = null;
-    }
+    att.activeSeconds = Math.max(att.activeSeconds, ws.activeSeconds);
+    att.idleSeconds = Math.max(att.idleSeconds, ws.idleSeconds);
+    att.breakSeconds = Math.max(att.breakSeconds, ws.breakSeconds);
+    if (!att.correctedByAdminId) att.lastLogoutAt = null;
     att.totalTrackedSeconds = att.activeSeconds + att.idleSeconds + att.breakSeconds;
     att.updatedAt = now;
 
@@ -2370,7 +2342,7 @@ async function startServer() {
         employeeId: emp.id,
         date: targetDate,
         systemLoginAt: effectiveLoginAt,
-        systemLogoutAt: effectiveStatus === 'Offline' ? effectiveLastPingAt : null,
+        systemLogoutAt: null,
         firstActivityAt: effectiveLoginAt,
         lastActivityAt: effectiveLastPingAt,
         totalTrackedSeconds: 0,
@@ -2380,7 +2352,7 @@ async function startServer() {
         offlineSeconds: 0,
         sessionCount: 1,
         attendanceStatus: 'Present',
-        calculationStatus: effectiveStatus === 'Offline' ? 'Finalized' : 'In Progress',
+        calculationStatus: 'In Progress',
         correctedByAdminId: null,
         correctionReason: null,
         isDemoRecord: false,
@@ -2402,10 +2374,7 @@ async function startServer() {
       ts.activeSeconds = Math.max(ts.activeSeconds, ws.activeSeconds);
       ts.idleSeconds = Math.max(ts.idleSeconds, ws.idleSeconds);
       ts.breakSeconds = Math.max(ts.breakSeconds, ws.breakSeconds);
-      if (effectiveStatus === 'Offline') {
-        ts.systemLogoutAt = ts.systemLogoutAt || effectiveLastPingAt;
-        ts.calculationStatus = 'Finalized';
-      } else {
+      if (ts.calculationStatus !== 'Corrected') {
         ts.systemLogoutAt = null;
         ts.calculationStatus = 'In Progress';
       }
@@ -2694,43 +2663,48 @@ async function startServer() {
   });
 
   app.post('/api/employee/lan-disconnect', (req, res) => {
-    const { employeeId } = req.body as { employeeId: string };
-    const cleanId = (employeeId || '').trim().toLowerCase();
-    const emp = store.db.employees.find((e) => {
-      if (e.id === employeeId || e.id.toLowerCase() === cleanId) return true;
-      if (e.employeeCode && (e.employeeCode === employeeId || e.employeeCode.toLowerCase() === cleanId)) return true;
-      if (e.email && (e.email.toLowerCase() === cleanId || cleanId.includes(e.email.toLowerCase()))) return true;
-      if (e.username && (e.username.toLowerCase() === cleanId || cleanId.includes(e.username.toLowerCase()))) return true;
-      return false;
-    });
-    if (emp) {
-      const now = new Date().toISOString();
-      const today = now.slice(0, 10);
-      const ws = store.db.workSessions.find((w) => w.employeeId === emp.id && w.date === today);
-      const dev = store.db.devices.find((d) => d.id === emp.assignedDeviceId || d.employeeId === emp.id);
-      if (dev) {
-        dev.isOnline = false;
-        dev.lastHeartbeatAt = now;
+    const { employeeId, reason, sessionStartedAt, endedAt } = req.body;
+    const key = String(employeeId || '').trim().toLowerCase();
+    const emp = store.db.employees.find(e => key && [e.id, e.employeeCode].some(v => v?.toLowerCase() === key));
+    if (!emp) {
+      res.status(404).json({ error: 'Unknown employee' });
+      return;
+    }
+    if (reason !== 'end-shift') {
+      if (disconnect(store.db, emp)) {
+        persist();
+        io.to('administrators').emit('state:refreshed', store.db);
       }
+      activeLanSessions.delete(emp.id);
+      res.json({ success: true, pending: true });
+      return;
+    }
+    const startMs = Date.parse(sessionStartedAt);
+    const endMs = endedAt ? Date.parse(endedAt) : Date.now();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs || endMs > Date.now() + 5000) {
+      res.status(400).json({ error: 'Invalid shift timestamps' });
+      return;
+    }
+    const now = new Date(endMs).toISOString();
+    const start = new Date(startMs).toISOString();
+    const endDate = now.slice(0,10);
+    const today = store.db.workSessions.some(w => w.employeeId === emp.id && w.date === endDate &&
+      w.connectionStartedAt === start) ? endDate : start.slice(0,10);
+    const ws = store.db.workSessions.find(w => w.employeeId === emp.id && w.date === today);
+    const finished = finishDay(store.db, emp, now, start, today);
+    if (finished) {
       if (ws) {
-        ws.systemLogoutAt = now;
-        ws.lastActivityAt = now;
-        ws.status = 'Completed';
+        for (const key of ['activeSeconds', 'idleSeconds', 'breakSeconds'] as const) {
+          const value = req.body[key];
+          if (Number.isInteger(value) && value >= 0 && value <= 86400) ws[key] = Math.max(ws[key], value);
+        }
+        const totals = { activeSeconds: ws.activeSeconds, idleSeconds: ws.idleSeconds,
+          breakSeconds: ws.breakSeconds, totalTrackedSeconds: ws.activeSeconds + ws.idleSeconds + ws.breakSeconds };
+        const att = store.db.attendanceRecords.find(a => a.employeeId === emp.id && a.date === today);
+        const ts = store.db.timesheets.find(t => t.employeeId === emp.id && t.date === today);
+        if (att && !att.correctedByAdminId) Object.assign(att, totals);
+        if (ts && ts.calculationStatus !== 'Corrected') Object.assign(ts, totals);
       }
-      const att = store.db.attendanceRecords.find((a) => a.employeeId === emp.id && a.date === today);
-      if (att) {
-        att.lastLogoutAt = now;
-        att.updatedAt = now;
-      }
-      const ts = store.db.timesheets.find((t) => t.employeeId === emp.id && t.date === today);
-      if (ts) {
-        ts.systemLogoutAt = now;
-        ts.lastActivityAt = now;
-        ts.calculationStatus = 'Finalized';
-        ts.updatedAt = now;
-      }
-      emp.currentStatus = 'Offline';
-      emp.lastSyncAt = now;
       activeLanSessions.delete(emp.id);
 
       // Timeline event: SESSION_ENDED
@@ -2767,143 +2741,30 @@ async function startServer() {
       io.to('administrators').emit('employee:lan_disconnected', { employeeId: emp.id });
       io.to('administrators').emit('state:refreshed', store.db);
     }
-    res.json({ success: true });
+    const alreadyEnded = Boolean(ws?.systemLogoutAt && (!ws.connectionStartedAt || start >= ws.connectionStartedAt));
+    res.json({ success: true, confirmed: finished || alreadyEnded });
   });
 
-  // Automatically finalize any unclosed shifts from previous days (on startup, midnight rollover, or shutdown without disconnect)
-  function finalizeStalePreviousDaySessions() {
-    const now = new Date().toISOString();
-    const today = now.slice(0, 10);
+  // A missing heartbeat changes connectivity only, including after a restart.
+  function refreshConnectivity() {
+    const now = Date.now();
     let changed = false;
-
-    for (const ws of store.db.workSessions) {
-      if (ws.date && ws.date < today && (ws.status !== 'Completed' || !ws.systemLogoutAt)) {
-        const fallbackEnd = ws.lastActivityAt || ws.firstActivityAt || `${ws.date}T23:59:59.000Z`;
-        ws.systemLogoutAt = ws.systemLogoutAt || fallbackEnd;
-        ws.status = 'Completed';
-        changed = true;
-      }
-    }
-
-    for (const ts of store.db.timesheets) {
-      if (ts.date && ts.date < today && (ts.calculationStatus !== 'Finalized' || !ts.systemLogoutAt)) {
-        const fallbackEnd = ts.lastActivityAt || ts.firstActivityAt || `${ts.date}T23:59:59.000Z`;
-        ts.systemLogoutAt = ts.systemLogoutAt || fallbackEnd;
-        ts.calculationStatus = 'Finalized';
-        ts.updatedAt = now;
-        changed = true;
-      }
-    }
-
-    for (const att of store.db.attendanceRecords) {
-      if (att.date && att.date < today && !att.lastLogoutAt && att.status !== 'Absent') {
-        const matchingTs = store.db.timesheets.find((t) => t.employeeId === att.employeeId && t.date === att.date);
-        const matchingWs = store.db.workSessions.find((w) => w.employeeId === att.employeeId && w.date === att.date);
-        att.lastLogoutAt = matchingTs?.lastActivityAt || matchingWs?.lastActivityAt || att.firstLoginAt || `${att.date}T23:59:59.000Z`;
-        att.updatedAt = now;
-        changed = true;
-      }
-    }
-
     for (const emp of store.db.employees) {
-      if (emp.currentStatus !== 'Offline' && (!emp.lastSyncAt || emp.lastSyncAt.slice(0, 10) < today)) {
-        emp.currentStatus = 'Offline';
+      if (emp.currentStatus === 'Offline') continue;
+      const last = Date.parse(emp.lastSyncAt || '');
+      if (!Number.isFinite(last) || now - last > timeoutMs) {
+        disconnect(store.db, emp);
         activeLanSessions.delete(emp.id);
-        const dev = store.db.devices.find((d) => d.id === emp.assignedDeviceId || d.employeeId === emp.id);
-        if (dev && dev.isOnline) {
-          dev.isOnline = false;
-        }
         changed = true;
       }
     }
-
     if (changed) {
       persist();
       io.to('administrators').emit('state:refreshed', store.db);
-      console.log('[Server] Finalized stale previous-day employee shifts cleanly.');
     }
   }
-
-  // Watchdog: Auto-close shifts for any employee whose machine stopped pinging (>90s offline/shutdown)
-  function closeInactiveDisconnectedSessions() {
-    const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
-    const today = now.slice(0, 10);
-    let changed = false;
-
-    for (const emp of store.db.employees) {
-      if (emp.currentStatus !== 'Offline' && emp.lastSyncAt) {
-        const lastMs = new Date(emp.lastSyncAt).getTime();
-        if (!isNaN(lastMs) && nowMs - lastMs > 90_000) {
-          const endTime = emp.lastSyncAt;
-          const endDay = endTime.slice(0, 10);
-          emp.currentStatus = 'Offline';
-          activeLanSessions.delete(emp.id);
-
-          const dev = store.db.devices.find((d) => d.id === emp.assignedDeviceId || d.employeeId === emp.id);
-          if (dev && dev.isOnline) {
-            dev.isOnline = false;
-          }
-
-          const ws = store.db.workSessions.find((w) => w.employeeId === emp.id && w.date === endDay);
-          if (ws && ws.status !== 'Completed') {
-            ws.systemLogoutAt = ws.systemLogoutAt || endTime;
-            ws.status = 'Completed';
-          }
-
-          const att = store.db.attendanceRecords.find((a) => a.employeeId === emp.id && a.date === endDay);
-          if (att && !att.lastLogoutAt) {
-            att.lastLogoutAt = endTime;
-            att.updatedAt = now;
-          }
-
-          const ts = store.db.timesheets.find((t) => t.employeeId === emp.id && t.date === endDay);
-          if (ts && ts.calculationStatus !== 'Finalized') {
-            ts.systemLogoutAt = ts.systemLogoutAt || endTime;
-            ts.calculationStatus = 'Finalized';
-            ts.updatedAt = now;
-          }
-          changed = true;
-        }
-      }
-    }
-
-    // Also catch any orphan open workSessions/timesheets whose lastActivityAt is >90s old
-    for (const ws of store.db.workSessions) {
-      if (ws.status !== 'Completed') {
-        const lastMs = ws.lastActivityAt ? new Date(ws.lastActivityAt).getTime() : 0;
-        if (!lastMs || nowMs - lastMs > 90_000 || (ws.date && ws.date < today)) {
-          ws.systemLogoutAt = ws.systemLogoutAt || ws.lastActivityAt || ws.firstActivityAt;
-          ws.status = 'Completed';
-          changed = true;
-        }
-      }
-    }
-
-    for (const ts of store.db.timesheets) {
-      if (ts.calculationStatus === 'In Progress') {
-        const lastMs = ts.lastActivityAt ? new Date(ts.lastActivityAt).getTime() : 0;
-        if (!lastMs || nowMs - lastMs > 90_000 || (ts.date && ts.date < today)) {
-          ts.systemLogoutAt = ts.systemLogoutAt || ts.lastActivityAt || ts.firstActivityAt;
-          ts.calculationStatus = 'Finalized';
-          ts.updatedAt = now;
-          changed = true;
-        }
-      }
-    }
-
-    if (changed) {
-      persist();
-      io.to('administrators').emit('state:refreshed', store.db);
-      console.log('[Server Watchdog] Auto-closed disconnected employee shift(s) after 90s inactivity.');
-    }
-  }
-
-  // Run once on startup and periodically to catch midnight rollover and abrupt shutdowns automatically
-  finalizeStalePreviousDaySessions();
-  closeInactiveDisconnectedSessions();
-  setInterval(finalizeStalePreviousDaySessions, 5 * 60 * 1000);
-  setInterval(closeInactiveDisconnectedSessions, 30 * 1000);
+  refreshConnectivity();
+  setInterval(refreshConnectivity, 30_000);
 
   // ==========================================================================
   // 2. EMPLOYEE, DEPARTMENT & TEAM MANAGEMENT
@@ -3448,7 +3309,12 @@ async function startServer() {
     }
 
     const emp = store.db.employees.find((e) => e.id === dev.employeeId || e.assignedDeviceId === dev.id);
-    if (emp) {
+    const closed = emp && store.db.workSessions.some(w => w.employeeId === emp.id && w.date === todayStr && w.systemLogoutAt);
+    if (emp && status === 'Offline') {
+      disconnect(store.db, emp);
+      activeLanSessions.delete(emp.id);
+      io.to('administrators').emit('state:refreshed', store.db);
+    } else if (emp && !closed && status !== 'Offline') {
       emp.currentStatus = status;
       emp.lastSyncAt = now;
 
@@ -3469,7 +3335,7 @@ async function startServer() {
           offlineSeconds: 0,
           keyboardEventsCount: Number(keyboardEvents) || 0,
           mouseEventsCount: Number(mouseEvents) || 0,
-          status: status === 'Offline' ? 'Completed' : status,
+          status: status,
           isDemoRecord: false,
         };
         store.db.workSessions.unshift(ws);
@@ -3485,7 +3351,7 @@ async function startServer() {
         }
         ws.keyboardEventsCount += Number(keyboardEvents) || 0;
         ws.mouseEventsCount += Number(mouseEvents) || 0;
-        ws.status = status === 'Offline' ? 'Completed' : status;
+        ws.status = status;
       }
 
       if (activeWindowTitle && activeExecutable && status === 'Active') {
@@ -3907,8 +3773,8 @@ async function startServer() {
     const emp = store.db.employees.find((e) => {
       if (e.id === employeeId || e.id.toLowerCase() === cleanId) return true;
       if (e.employeeCode && (e.employeeCode === employeeId || e.employeeCode.toLowerCase() === cleanId)) return true;
-      if (e.email && (e.email.toLowerCase() === cleanId || cleanId.includes(e.email.toLowerCase()))) return true;
-      if (e.username && (e.username.toLowerCase() === cleanId || cleanId.includes(e.username.toLowerCase()))) return true;
+      if (e.email && e.email.toLowerCase() === cleanId) return true;
+      if (e.username && e.username.toLowerCase() === cleanId) return true;
       return false;
     });
     if (!emp) {

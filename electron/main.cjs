@@ -1269,8 +1269,8 @@ function updateTrayMenu() {
     ...(isEmployeeActive
       ? [
           {
-            label: 'Shift Active (Shift auto-saves on exit)',
-            enabled: false,
+            label: 'End Shift',
+            click: () => mainWindow?.webContents.send('tray:action', 'end-shift'),
           },
         ]
       : []),
@@ -1279,9 +1279,6 @@ function updateTrayMenu() {
       label: 'Quit Office Boy Tracker (Exit Application)',
       click: () => {
         isQuitting = true;
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('tray:action', 'end-shift');
-        }
         stopTelemetryCollector();
         setTimeout(() => {
           app.quit();
@@ -1294,7 +1291,6 @@ function updateTrayMenu() {
   tray.setToolTip(`Office Boy Tracker\n${empLabel}\n${statusLabel}\n${prodLabel}`);
 }
 
-let suspendDate = null;
 let hasFlushedQuit = false;
 
 function notifyServerDisconnectSync() {
@@ -1320,7 +1316,7 @@ function notifyServerDisconnectSync() {
     try {
       const urlObj = new URL(`${targetBase}/api/employee/lan-disconnect`);
       const lib = urlObj.protocol === 'https:' ? require('https') : require('http');
-      const bodyStr = JSON.stringify({ employeeId: empId });
+      const bodyStr = JSON.stringify({ employeeId: empId, reason: 'disconnect' });
       const req = lib.request(
         {
           hostname: urlObj.hostname,
@@ -1352,36 +1348,11 @@ function notifyServerDisconnectSync() {
   });
 }
 
-function handleSystemSignOut() {
-  console.log('[Electron] Windows session sign-out or shutdown detected. Ending employee shift...');
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      mainWindow.webContents.send('tray:action', 'end-shift');
-    } catch {}
-  }
-  return notifyServerDisconnectSync();
-}
-
-app.on('session-end', () => {
-  handleSystemSignOut();
-});
-
+// Quitting, suspending or restarting does not prove that the shift ended.
+app.on('session-end', notifyServerDisconnectSync);
 if (powerMonitor) {
-  powerMonitor.on('shutdown', () => {
-    handleSystemSignOut();
-  });
-  powerMonitor.on('suspend', () => {
-    suspendDate = new Date().toISOString().slice(0, 10);
-    notifyServerDisconnectSync();
-  });
-  powerMonitor.on('resume', () => {
-    const today = new Date().toISOString().slice(0, 10);
-    if (suspendDate && suspendDate !== today) {
-      console.log(`[Electron] System resumed on a new day (${suspendDate} -> ${today}). Ending previous day shift...`);
-      handleSystemSignOut();
-    }
-    suspendDate = null;
-  });
+  powerMonitor.on('shutdown', notifyServerDisconnectSync);
+  powerMonitor.on('suspend', notifyServerDisconnectSync);
 }
 
 function configureAutoStartOnBoot() {
@@ -1470,7 +1441,7 @@ app.on('before-quit', (event) => {
   if (!hasFlushedQuit && (currentTrayData?.employeeId || currentTrayData?.employeeCode)) {
     event.preventDefault();
     hasFlushedQuit = true;
-    handleSystemSignOut().finally(() => {
+    notifyServerDisconnectSync().finally(() => {
       stopTelemetryCollector();
       killServerProcess();
       app.quit();

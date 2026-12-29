@@ -65,3 +65,11 @@ npm run electron:prod
 npm run dev
 # Open http://localhost:3000 in your browser
 ```
+
+## Attendance and reconnects
+
+Update the server and employee widget together. Use **End Shift** in the widget or tray to record a logout. Older widgets send a generic disconnect that now leaves the shift pending. Quitting, suspending, losing network access or missing heartbeats for over 90 seconds can mark a computer offline. The server checks every 30 seconds. Timesheets show **Pending sync** without an explicit logout.
+
+If the widget shows **Not synced · Retry**, keep it open, reconnect and retry. A reconnect within the day preserves the first login and reconciles reported daily counters. A new sign-in after a confirmed logout increases the session count. No work time is inferred from the length of a network outage. Daily records still use UTC boundaries. Reconcile missing clock-outs separately before using reports for payroll.
+
+Run `node tests/attendance.mjs` with Node 24 to exercise the LAN handlers using an in-memory clock and simulated transports.

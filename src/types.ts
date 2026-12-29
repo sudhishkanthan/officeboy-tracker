@@ -186,6 +186,8 @@ export interface AgentHeartbeat {
 }
 
 export interface WorkSession {
+  connectionStartedAt?: string;
+  lastClientPingAt?: string;
   id: string;
   employeeId: string;
   deviceId: string | null;

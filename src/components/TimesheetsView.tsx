@@ -198,11 +198,6 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
 
         if (logoffTimestamp) {
           allOutTimestamps.push(logoffTimestamp);
-        } else {
-          if (ts?.lastActivityAt) allOutTimestamps.push(ts.lastActivityAt);
-          daySessions.forEach((w) => {
-            if (w.lastActivityAt) allOutTimestamps.push(w.lastActivityAt);
-          });
         }
 
         const validInDates = allInTimestamps
@@ -227,8 +222,8 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
           outTimeDisplay = formatAmPm(logoffTimestamp);
         } else if (isCurrentDate && emp.currentStatus !== 'Offline' && isRecentlyAlive && (inIso || daySessions.length > 0)) {
           outTimeDisplay = 'In Progress';
-        } else if (outIso) {
-          outTimeDisplay = formatAmPm(outIso);
+        } else if (inIso) {
+          outTimeDisplay = 'Pending sync';
         }
 
         // 2. Compute Tracked Durations (Active, Idle, Break, Total) from actual recorded heartbeats
@@ -393,7 +388,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
           employeeId: ws.employeeId,
           date: ws.date,
           systemLoginAt: ws.systemLoginAt || ws.firstActivityAt,
-          systemLogoutAt: ws.systemLogoutAt || ws.lastActivityAt,
+          systemLogoutAt: ws.systemLogoutAt,
           firstActivityAt: ws.firstActivityAt || ws.systemLoginAt,
           lastActivityAt: ws.lastActivityAt,
           totalTrackedSeconds: totalSec,

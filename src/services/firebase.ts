@@ -855,6 +855,8 @@ export interface CloudSessionPayload {
   name?: string;
   status: EmployeeActivityStatus;
   sessionStartedAt: string;
+  endedAt?: string | null;
+  breakSeconds?: number;
   totalElapsedSeconds: number;
   activeSeconds: number;
   idleSeconds: number;
@@ -868,16 +870,16 @@ export interface CloudSessionPayload {
   deviceName?: string;
 }
 
-export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload): Promise<void> {
+export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload): Promise<boolean> {
   const fb = getFirebaseFirestore();
-  if (!fb) return;
+  if (!fb) return false;
 
   const code = (payload.companyCode || '').trim().toUpperCase();
   const cleanEmail = (payload.email || '').trim().toLowerCase();
   const empCode = (payload.employeeCode || '').trim();
   const docKey = `${code}_${cleanEmail || empCode || payload.employeeId}`.replace(/[\/\\#\$\?]/g, '_');
 
-  if (!docKey) return;
+  if (!docKey) return false;
 
   const now = new Date().toISOString();
   const today = payload.date || now.slice(0, 10);
@@ -885,6 +887,7 @@ export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload
   const sessionDoc: CloudSessionPayload = {
     ...payload,
     companyCode: code,
+    endedAt: payload.status === 'Offline' ? payload.endedAt ?? null : null,
     lastPingAt: now,
     date: today,
   };
@@ -912,7 +915,7 @@ export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload
           currentStatus: payload.status,
           lastSyncAt: now,
           lastActiveExe: payload.activeApplication,
-          lastActiveWindowTitle: payload.windowTitle,
+          lastActiveWindowTitle: payload.windowTitle || '',
           totalTrackedSeconds: payload.totalElapsedSeconds,
           hostname: payload.hostname || payload.deviceName || '',
           updatedAt: now,
@@ -920,8 +923,10 @@ export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload
         { merge: true }
       );
     }
+    return true;
   } catch (err) {
     console.warn('[Firebase Cloud Session Sync Notice]', err);
+    return false;
   }
 }
 

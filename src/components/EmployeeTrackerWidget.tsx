@@ -264,7 +264,9 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   }, [session.name, session.employeeCode]);
 
   // Track live active/idle/break seconds without counting offline/sleep gaps, persisted per calendar day
-  const autoEndedDayRolloverRef = useRef(false);
+  const endingRef = useRef(false);
+  const [endFailed, setEndFailed] = useState(false);
+  const counterDay = useRef(new Date().toISOString().slice(0, 10));
   const dailyCounterKey = `obt_daily_counters_${session.id}_${new Date().toISOString().slice(0, 10)}`;
   const elapsedSecondsRef = useRef(0);
   const lastTickMsRef = useRef<number>(Date.now());
@@ -290,15 +292,18 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   }, [session.id]);
 
   useEffect(() => {
-    const sessionDay = session.sessionStartedAt.slice(0, 10);
+
     lastTickMsRef.current = Date.now();
     const updateElapsed = () => {
       const nowDate = new Date();
       const nowMs = nowDate.getTime();
       const currentDay = nowDate.toISOString().slice(0, 10);
-      if (currentDay !== sessionDay && !autoEndedDayRolloverRef.current) {
-        autoEndedDayRolloverRef.current = true;
-        handleEndShiftRef.current();
+      if (endingRef.current) return;
+      if (currentDay !== counterDay.current) {
+        counterDay.current = currentDay;
+        activeSecondsRef.current = idleSecondsRef.current = breakSecondsRef.current = 0;
+        lastTickMsRef.current = nowMs;
+        setElapsedSeconds(0);
         return;
       }
       // Cap single tick delta at 5s so PC sleep/hibernation never adds offline hours to shift time
@@ -336,36 +341,12 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
     return () => clearInterval(timer);
   }, [session.sessionStartedAt, dailyCounterKey]);
 
-  // Ensure shift disconnects cleanly if window/system closes abruptly
-  useEffect(() => {
-    const handleUnload = () => {
-      try {
-        const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
-        if (targetUrl && targetUrl.startsWith('http') && !targetUrl.toLowerCase().includes('firebase') && navigator.sendBeacon) {
-          const blob = new Blob([JSON.stringify({ employeeId: session.id })], { type: 'application/json' });
-          navigator.sendBeacon(`${targetUrl}/api/employee/lan-disconnect`, blob);
-        }
-      } catch { }
-    };
-    window.addEventListener('beforeunload', handleUnload);
-    window.addEventListener('pagehide', handleUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleUnload);
-      window.removeEventListener('pagehide', handleUnload);
-    };
-  }, [session.id, session.serverUrl]);
 
   // Real-time Background Telemetry Heartbeat (Runs every 4 seconds for lively tracking)
   useEffect(() => {
     const sendHeartbeat = async () => {
       const nowCheck = Date.now();
-      // Day rollover safeguard in case timer interval was throttled during sleep
-      const currentDay = new Date(nowCheck).toISOString().slice(0, 10);
-      if (currentDay !== session.sessionStartedAt.slice(0, 10) && !autoEndedDayRolloverRef.current) {
-        autoEndedDayRolloverRef.current = true;
-        handleEndShiftRef.current();
-        return;
-      }
+      if (endingRef.current || counterDay.current !== new Date(nowCheck).toISOString().slice(0, 10)) return;
 
       // Prevent permanent deadlock if a network call somehow stalls >8s
       if (isHeartbeatInFlightRef.current && nowCheck - heartbeatStartedAtRef.current < 8000) return;
@@ -514,6 +495,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
                 employeeId: session.id,
                 status: reportStatus,
                 durationSeconds: durToSend,
+                lastPingAt: new Date(nowCheck).toISOString(),
                 sessionStartedAt: session.sessionStartedAt,
                 activeSeconds: activeSecondsRef.current,
                 breakSeconds: breakSecondsRef.current,
@@ -555,7 +537,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           lastReportedStatusRef.current = reportStatus;
 
           const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
-          if (compCode) {
+          if (compCode && !endingRef.current) {
             syncEmployeeSessionToFirebase({
               companyCode: compCode,
               employeeId: session.id,
@@ -567,6 +549,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
               totalElapsedSeconds: elapsedSecondsRef.current,
               activeSeconds: activeSecondsRef.current,
               idleSeconds: idleSecondsRef.current,
+              breakSeconds: breakSecondsRef.current,
               activeApplication: currentActiveApp,
               executableName: currentExe,
               windowTitle: currentWinTitle,
@@ -641,6 +624,8 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
             employeeId: session.id,
             status: nextStatus,
             durationSeconds: 0,
+            lastPingAt: new Date().toISOString(),
+            sessionStartedAt: session.sessionStartedAt,
             hostname: machineHostname,
           }),
         });
@@ -652,58 +637,43 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   handleToggleBreakRef.current = handleToggleBreak;
 
   const handleEndShift = async () => {
+    if (endingRef.current) return;
+    endingRef.current = true;
     setEndingShift(true);
+    setEndFailed(false);
+    const endedAt = new Date().toISOString();
+    const finalCounters = { activeSeconds: activeSecondsRef.current, idleSeconds: idleSecondsRef.current, breakSeconds: breakSecondsRef.current };
 
     const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
-    const tasks: Promise<any>[] = [];
-
-    if (compCode) {
-      tasks.push(
-        syncEmployeeSessionToFirebase({
-          companyCode: compCode,
-          employeeId: session.id,
-          employeeCode: session.employeeCode,
-          email: session.email,
-          name: session.name,
-          status: 'Offline',
-          sessionStartedAt: session.sessionStartedAt,
-          totalElapsedSeconds: elapsedSecondsRef.current,
-          activeSeconds: activeSecondsRef.current,
-          idleSeconds: idleSecondsRef.current,
-          activeApplication: 'Shift Ended',
-          hostname: machineHostname,
-        }).catch(() => {})
-      );
-    }
-
-    tasks.push(
-      updateFirebaseEmployeePresence(session.id, 'Offline', {
-        hostname: machineHostname,
-      }).catch(() => {})
-    );
-
     const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
-    if (targetUrl && !targetUrl.toLowerCase().includes('firebase')) {
-      tasks.push(
-        fetch(`${targetUrl}/api/employee/lan-disconnect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ employeeId: session.id }),
-        }).catch(() => {})
-      );
-    }
-
+    const local = targetUrl && !targetUrl.toLowerCase().includes('firebase');
+    const end = { employeeId: session.id, reason: 'end-shift', sessionStartedAt: session.sessionStartedAt, endedAt, ...finalCounters };
+    const sendCloudEnd = () => syncEmployeeSessionToFirebase({
+      ...end, companyCode: compCode, employeeCode: session.employeeCode, email: session.email,
+      name: session.name, status: 'Offline', totalElapsedSeconds: elapsedSecondsRef.current,
+      activeApplication: 'Shift Ended', hostname: machineHostname,
+    });
     try {
-      // Await Offline sync (bounded to 2.5s) BEFORE unmounting so Firebase & LAN server both close the shift!
-      await Promise.race([
-        Promise.allSettled(tasks),
-        new Promise((r) => setTimeout(r, 2500)),
-      ]);
-      if (window.electronAPI?.setWidgetMode) {
-        await window.electronAPI.setWidgetMode(false);
+      if (local) {
+        const response = await fetch(targetUrl + '/api/employee/lan-disconnect', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(end), signal: AbortSignal.timeout(5000), keepalive: true,
+        });
+        if (!response.ok || !(await response.json()).confirmed) throw new Error('Shift end not acknowledged');
+        if (compCode) void sendCloudEnd();
+      } else if (!compCode || !await Promise.race([sendCloudEnd(), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 8000))])) {
+        throw new Error('Cloud shift end not acknowledged');
       }
     } catch {
-      // Offline fallback
+      endingRef.current = false;
+      lastTickMsRef.current = Date.now();
+      setEndingShift(false);
+      setEndFailed(true);
+      return;
+    }
+    try {
+      localStorage.setItem(dailyCounterKey, JSON.stringify({ date: counterDay.current, ...finalCounters }));
+      await window.electronAPI?.setWidgetMode?.(false);
     } finally {
       onLogout();
     }
@@ -763,7 +733,10 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           >
             <Users className="w-3.5 h-3.5" />
           </button>
-          {/* Only minimize button allowed during active shift - End shift disabled until Windows system sign-out */}
+          <button type="button" disabled={endingShift} onClick={handleEndShift}
+            className="app-region-no-drag text-xs text-white rounded px-2 py-1 bg-white/10">
+            {endingShift ? 'Ending…' : endFailed ? 'Not synced · Retry' : 'End Shift'}
+          </button>
           <button
             type="button"
             onClick={() => {
