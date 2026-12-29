@@ -42,7 +42,7 @@ export function saveArchive(kind: 'daily' | 'safety', now = Date.now()) {
     }
   }
   const {db, credentials, deviceCredentials = [], employeeCredentials} = state;
-  const payload = JSON.stringify(cleanPayloadForDisk({db, credentials, deviceCredentials, employeeCredentials}));
+  const payload = JSON.stringify(cleanPayloadForDisk({db, credentials, deviceCredentials, employeeCredentials, activation:state.activation}));
   return archive(DB_PATH, payload, kind, day, now, org.id);
 }
 
@@ -112,6 +112,7 @@ export function prepareRestore(current: PersistentStorePayload, input: unknown):
   const roster = new Set(db.employees.map(e => e.id));
   return {
     db,
+    activation: current.activation,
     employeeCredentials: current.employeeCredentials?.filter(c => roster.has(c.employeeId))
       .map(c => ({...c, sessionKey:randomBytes(32).toString('hex')})),
     credentials: current.credentials,

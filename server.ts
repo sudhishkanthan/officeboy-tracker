@@ -24,7 +24,8 @@ import {
   getLegacyBackupData,
 } from './src/server/store.ts';
 import { openApiSpec } from './src/server/openapi.ts';
-import { validateLicenseKey, generateCompanyCodeFromName } from './src/utils/license.ts';
+import { activate, licenseStatus } from './src/server/license.ts';
+import { generateCompanyCodeFromName } from './src/utils/license.ts';
 import { IN_CODE_FIREBASE_CONFIG } from './src/firebaseConfig.ts';
 import type {
   AdminUser,
@@ -1315,6 +1316,38 @@ async function startServer() {
     res.json({ success: true, message: 'All legacy data has been cleared.' });
   });
 
+  app.get('/api/license/request', (req, res) => {
+    if (!canInitialize(store) || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '')) {
+      res.sendStatus(403);
+      return;
+    }
+    res.set('Cache-Control','no-store').json({workspace:store.db.organization.id});
+  });
+
+  app.get('/api/license/status', requireAdminAuth, (_req,res) => {
+    res.set('Cache-Control','no-store').json(licenseStatus(store));
+  });
+
+  app.post('/api/license/activate', requireAdminAuth, requireOwner, (req,res) => {
+    const admin = (req as Request & {adminUser:AdminUser}).adminUser;
+    if (!activate(store, req.body?.key)) {
+      res.status(400).json({error:'Enter a valid key for this workspace that extends your license.'});
+      return;
+    }
+    const status = licenseStatus(store);
+    appendAuditLog(admin, 'LICENSE_ACTIVATED', 'Organization', store.db.organization.id,
+      'Activated ' + status.tier + ' license ending ' + status.serial, req.ip);
+    persist();
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
+    res.json(status);
+  });
+
+  function requireEnrollmentLicense(_req: Request, res: Response, next: NextFunction) {
+    const {state} = licenseStatus(store);
+    if (state === 'Active' || state === 'Legacy') return next();
+    res.status(403).json({error:'Renew or verify your license in Settings before adding staff or devices.'});
+  }
+
   // Create / Register Company Workspace with License Number verification (Manual license required)
   app.post('/api/company/create', (req, res) => {
     const host = req.hostname;
@@ -1354,23 +1387,6 @@ async function startServer() {
       selectedEmployeeIds?: string[];
     };
 
-    // 1. Validate License Number (Must be provided manually by user - no autofill!)
-    if (!licenseNumber || !licenseNumber.trim()) {
-      res.status(400).json({
-        error: 'Product license key is required. Please manually enter your genuine product license number.',
-      });
-      return;
-    }
-
-    const effectiveLicense = licenseNumber.trim().toUpperCase();
-    const licenseCheck = validateLicenseKey(effectiveLicense);
-    if (!licenseCheck.valid || !licenseCheck.details) {
-      res.status(400).json({
-        error: licenseCheck.error || 'Invalid product license number. A genuine Nexus Path Studios license key is required to create a company workspace.',
-      });
-      return;
-    }
-
     // 2. Validate Company Name
     if (!companyName || !companyName.trim()) {
       res.status(400).json({ error: 'Company Name is required.' });
@@ -1394,6 +1410,11 @@ async function startServer() {
       : `${finalAdminUsername}@${finalCompanyCode.toLowerCase().replace(/[^a-z0-9]/g, '')}.local`;
     const now = new Date().toISOString();
 
+    if (!activate(store, licenseNumber, Date.now(), req.body.licensePlan)) {
+      res.status(400).json({error: process.env.OBT_LICENSE_PUBLIC_KEY ?
+        'Check the selected plan and use an unexpired key issued for this workspace.' : 'License verification is not configured on this host.'});
+      return;
+    }
     // 3. Update Organization with verified license & details
     // Ensure absolutely NO old company codes are retained!
     store.db.organization.previousCompanyCodes = [];
@@ -1402,9 +1423,6 @@ async function startServer() {
     store.db.organization.adminName = finalAdminName;
     store.db.organization.adminEmail = finalAdminEmail;
     store.db.organization.hostSecurityCode = finalSecurityCode;
-    store.db.organization.licenseKey = licenseCheck.details.key;
-    store.db.organization.licenseTier = licenseCheck.details.tier;
-    store.db.organization.licensedAt = now;
     store.db.organization.isHostConfigured = true;
     store.db.organization.updatedAt = now;
 
@@ -1487,17 +1505,17 @@ async function startServer() {
 
     res.json({
       success: true,
-      message: `Company "${cleanCompanyName}" created successfully with ${licenseCheck.details.tierLabel}!`,
+      message: `Company "${cleanCompanyName}" created successfully with ${store.db.organization.licenseTier}!`,
       companyCode: finalCompanyCode,
       companyName: cleanCompanyName,
-      licenseDetails: licenseCheck.details,
+
       adminUser: admin,
       token,
     });
   });
 
   // Sync Selected Legacy Data into Newly Created Company Workspace
-  app.post('/api/company/sync-legacy-data', requireAdminAuth, requireOwner, (req, res) => {
+  app.post('/api/company/sync-legacy-data', requireAdminAuth, requireOwner, requireEnrollmentLicense, (req, res) => {
     const { selectedEmployeeIds, selectedDepartmentIds, syncAll } = req.body as {
       selectedEmployeeIds?: string[];
       selectedDepartmentIds?: string[];
@@ -2600,7 +2618,7 @@ async function startServer() {
     else res.status(403).json({error:'HR or super administrator access required.'});
   }
 
-  app.post('/api/employees', requireAdminAuth, requireHR, (req, res) => {
+  app.post('/api/employees', requireAdminAuth, requireHR, requireEnrollmentLicense, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as Partial<Employee> & { createDeviceHostname?: string };
     if (!body.name || !body.email) {
@@ -2844,7 +2862,7 @@ async function startServer() {
   // ==========================================================================
   // 3. WINDOWS COMPUTER ENROLLMENT & REVOCABLE CREDENTIAL MANAGEMENT
   // ==========================================================================
-  app.post('/api/devices', requireAdminAuth, requireOwner, (req, res) => {
+  app.post('/api/devices', requireAdminAuth, requireOwner, requireEnrollmentLicense, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const body = req.body as {
       hostname?: string;
@@ -3831,6 +3849,10 @@ async function startServer() {
   app.put('/api/organization', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const updates = req.body;
+    if (!updates || ['id','licenseKey','licenseTier','licensedAt'].some(k => Object.hasOwn(updates,k))) {
+      res.status(400).json({error:'Workspace identity and licensing cannot be edited in general settings.'});
+      return;
+    }
     if (!validSchedule({ ...store.db.organization, ...updates })) {
       res.status(400).json({ error: 'Choose a valid timezone and HH:mm shift hours.' });
       return;
@@ -3968,7 +3990,7 @@ async function startServer() {
     checkpointDatabase();
     const now = new Date().toISOString();
     const org = createBaseOrganization();
-    org.id = `org_${Date.now()}`;
+    delete store.activation;
     org.name = '';
     org.legalName = '';
     org.companyCode = '';

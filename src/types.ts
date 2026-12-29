@@ -56,8 +56,8 @@ export interface Organization {
   adminEmail?: string; // e.g., "sudhish@gmail.com"
   hostSecurityCode?: string; // Host administration security PIN
   isHostConfigured?: boolean;
-  licenseKey?: string; // Product license key (e.g. NPS-OBT-8942-7741-9258-ENT)
-  licenseTier?: string; // e.g., "ENTERPRISE", "CORPORATE", "PROFESSIONAL", "ULTIMATE"
+  licenseKey?: string; // Legacy installations only
+  licenseTier?: string;
   licensedAt?: string;
   createdAt: string;
   updatedAt: string;

@@ -27,8 +27,6 @@ import type { AdminUser, DiscoveredHost } from '../types';
 import { APP_LOGO_DATA_URL } from '../assets/appLogo';
 import type { EmployeeSessionData } from './EmployeeTrackerWidget';
 import {
-  OFFICIAL_LICENSE_KEYS,
-  validateLicenseKey,
   generateCompanyCodeFromName,
 } from '../utils/license';
 import {
@@ -211,6 +209,8 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
 
   // Create Company Wizard state
+  const [plan,setPlan] = useState('YEARLY');
+  const [workspaceRequest,setWorkspaceRequest] = useState('');
   const [createStep, setCreateStep] = useState<1 | 2>(1);
   const [setupAdmin, setSetupAdmin] = useState<{
     email: string;
@@ -218,6 +218,13 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     uid?: string;
   } | null>(null);
 
+  useEffect(() => {
+    if (createStep !== 2) return;
+    const controller = new AbortController();
+    fetch('/api/license/request',{signal:controller.signal}).then(r=>r.json())
+      .then(data=>setWorkspaceRequest(data.workspace || '')).catch(()=>{});
+    return () => controller.abort();
+  }, [createStep]);
   const [createCompanyName, setCreateCompanyName] = useState('');
   const [createCompanyCode, setCreateCompanyCode] = useState('');
   const [createLicenseKey, setCreateLicenseKey] = useState(''); // STRICTLY EMPTY - MANUAL INPUT ONLY
@@ -328,12 +335,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       return;
     }
 
-    const licenseCheck = validateLicenseKey(createLicenseKey.trim());
-    if (!licenseCheck.valid || !licenseCheck.details) {
-      setCreateError(licenseCheck.error || 'Invalid product license number. Please check your license key.');
-      setCreateLoading(false);
-      return;
-    }
     if (createAdminPassword.length < 12 || createAdminPassword.trim() !== createAdminPassword) {
       setCreateError('Use at least 12 characters without leading or trailing spaces.');
       setCreateLoading(false);
@@ -347,7 +348,8 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            licenseNumber: createLicenseKey.trim().toUpperCase(),
+            licenseNumber: createLicenseKey.trim(),
+            licensePlan: plan,
             companyName: createCompanyName.trim(),
             companyCode: createCompanyCode.trim().toUpperCase() || generateCompanyCodeFromName(createCompanyName),
             adminName: setupAdmin.name,
@@ -907,43 +909,19 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               </div>
             </div>
 
-            {/* MANUAL License Key Input (No Autofill!) */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Product License Key * <span className="text-[10px] text-slate-400 font-normal">(Manual entry required)</span>
-                </label>
-                {createLicenseKey.trim() && (
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${validateLicenseKey(createLicenseKey).valid
-                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                      : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                      }`}
-                  >
-                    {validateLicenseKey(createLicenseKey).valid
-                      ? `✓ ${validateLicenseKey(createLicenseKey).details?.tierLabel}`
-                      : 'Invalid License'}
-                  </span>
-                )}
-              </div>
-              <input
-                type="text"
-                required
-                placeholder="e.g. NPS-OBT-8942-7741-9258-ENT"
-                value={createLicenseKey}
-                onChange={(e) => setCreateLicenseKey(e.target.value.toUpperCase().replace(/\s+/g, ''))}
-                className="w-full px-3 py-2 rounded-xl text-xs border-2 border-amber-300 dark:border-amber-700/80 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono font-bold tracking-wider"
-              />
-              <div className="flex items-center justify-between mt-1 text-[10px] text-slate-400">
-                <span>Enter your Nexus Path Studios Product License Key</span>
-                <button
-                  type="button"
-                  onClick={() => setCreateLicenseKey('NPS-OBT-8942-7741-9258-ENT')}
-                  className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  Insert Enterprise Key
-                </button>
-              </div>
+            <div className="space-y-2 text-xs text-slate-700 dark:text-slate-200">
+              <label className="block font-bold">License plan
+                <select className="ml-2 rounded p-1 dark:bg-slate-900" value={plan} onChange={e=>setPlan(e.target.value)}>
+                  <option value="YEARLY">Yearly</option><option value="LIFETIME">Lifetime</option>
+                </select>
+              </label>
+              <p>Send this request and your payment reference to Nexus Path Studios for manual approval.</p>
+              <code className="block break-all select-all">{workspaceRequest ? plan + ' ' + workspaceRequest : 'Workspace ID unavailable. Reopen setup on the host.'}</code>
+              <label className="block font-bold" htmlFor="activation">Activation key</label>
+              <input id="activation" type="password" autoComplete="off" required maxLength={2048}
+                placeholder="Paste the signed key after approval" value={createLicenseKey}
+                onChange={e=>setCreateLicenseKey(e.target.value.trim())}
+                className="w-full px-3 py-2 rounded-xl border-2 border-amber-300 dark:bg-slate-950" />
             </div>
 
             {/* Admin Password (for offline local fallback) */}

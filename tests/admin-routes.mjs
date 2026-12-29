@@ -9,7 +9,7 @@ function extract(a,b){let start=code.indexOf(a),end=code.indexOf(b,start);assert
 const store=db.createInitialDatabaseState();
 const routes={};
 let now=Date.now();
-const env={...auth,...db,crypto,store,app:{post:(path,...handlers)=>routes[path]=handlers},io:{to:()=>({emit(){}}),in:()=>({disconnectSockets(){}})},Date:class extends Date{static now(){return now}},persist(){},saveDatabaseToDiskSync(){},validateLicenseKey:()=>({valid:true,details:{}}),appendAuditLog(){}};
+const env={...auth,...db,crypto,store,app:{post:(path,...handlers)=>routes[path]=handlers},io:{to:()=>({emit(){}}),in:()=>({disconnectSockets(){}})},Date:class extends Date{static now(){return now}},persist(){},saveDatabaseToDiskSync(){},activate:(_store,key)=>key==="fixture",appendAuditLog(){}};
 new Function(...Object.keys(env),[
 extract('const activeSessions','const activeAgentSockets'),
 extract('function requireAdminAuth','function requireDeviceAuth'),

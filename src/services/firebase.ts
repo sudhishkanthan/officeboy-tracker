@@ -555,7 +555,7 @@ export async function syncCompanyToFirebase(data: {
       adminEmail: cleanEmail,
       adminName: data.adminName || 'Administrator',
       licenseKey: deleteField(),
-      licenseTier: data.licenseTier || 'ENTERPRISE',
+      licenseTier: data.licenseTier || deleteField(),
       isHostConfigured: true,
       updatedAt: now,
     },

@@ -33,7 +33,9 @@ import { isFirebaseConfigured, syncDatabaseToFirebase } from '../services/fireba
 import { FirebaseConfigModal } from './FirebaseConfigModal';
 
 type Archive = { name: string; kind: string; createdAt: string };
+type LicenseInfo = {state:string; tier?:string; expires?:number | null; serial?:string};
 interface SettingsViewProps {
+  licenseApi: (url:string, options?:RequestInit) => Promise<LicenseInfo>;
   listArchives: () => Promise<Archive[]>;
   db: DatabaseState;
   currentAdmin: AdminUser | null;
@@ -61,6 +63,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDownloadBackup,
   onRestoreBackup,
   listArchives,
+  licenseApi,
 }) => {
   const org = db.organization;
   const [activeTab, setActiveTab] = useState<
@@ -205,6 +208,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const [license,setLicense] = useState<LicenseInfo>();
+  const [activation,setActivation] = useState('');
+  const [activating,setActivating] = useState(false);
+  React.useEffect(() => {
+    if (activeTab !== 'general') return;
+    let alive = true;
+    const refresh = () => licenseApi('/api/license/status')
+      .then(value => { if (alive) setLicense(value); })
+      .catch(() => { if (alive) setLicense({state:'Unavailable'}); });
+    void refresh();
+    const timer = setInterval(refresh,60000);
+    return () => { alive = false; clearInterval(timer); };
+  },[activeTab, licenseApi, org.licensedAt]);
+  const renew = async () => {
+    setActivating(true);
+    try {
+      const status = await licenseApi('/api/license/activate',{method:'POST',body:JSON.stringify({key:activation.trim()})});
+      setLicense(status);
+      setActivation('');
+      notifySuccess('Workspace license activated.');
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Activation failed.');
+    } finally { setActivating(false); }
+  };
   const owner = currentAdmin?.role === 'SUPER_ADMIN';
   const [archives, setArchives] = useState<Archive[]>([]);
   const [restoring, setRestoring] = useState(false);
@@ -332,29 +359,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div>
                       <h3 className="text-sm font-bold text-white flex items-center gap-2">
                         Nexus Path Studios Workspace License
-                        <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full">
-                          ACTIVATED • GENUINE
+                        <span role="status" className={license?.state === 'Active' ? 'text-emerald-300' : 'text-amber-300'}>
+                          {license?.state || 'Checking…'}
                         </span>
                       </h3>
                       <p className="text-xs text-blue-200/80">
-                        Primary Super Administrator: {db.organization.adminName || db.adminUsers[0]?.name || 'Sudhish Kanthan'} ({db.adminUsers[0]?.email || 'Master Super Admin'})
+                        Primary Super Administrator: {db.organization.adminName || db.adminUsers[0]?.name || 'Administrator'} ({db.adminUsers[0]?.email || 'Master Super Admin'})
                       </p>
                     </div>
                   </div>
                   <div className="sm:text-right">
                     <span className="text-[10px] font-mono uppercase tracking-wider text-blue-300">Edition Tier</span>
-                    <p className="text-sm font-extrabold text-white">{db.organization.licenseTier || 'ENTERPRISE LIFETIME'}</p>
+                    <p className="text-sm font-extrabold text-white">{license?.tier || '—'}</p>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
-                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Product License Key</p>
-                    <p className="font-mono font-bold text-white tracking-wide">{db.organization.licenseKey ? '•••• ' + db.organization.licenseKey.slice(-4) : 'Not configured'}</p>
+                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">License serial</p>
+                    <p className="font-mono font-bold text-white tracking-wide">{license?.serial || '—'}</p>
                   </div>
                   <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
-                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Workstation Entitlement</p>
-                    <p className="font-bold text-emerald-400">Unlimited Office Workstations</p>
+                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Valid until</p>
+                    <p className="font-bold text-emerald-400">{license?.expires ? new Date(license.expires).toLocaleString() : license?.tier === 'LIFETIME' ? 'No expiry' : '—'}</p>
                   </div>
                   <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
                     <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Company Host Code</p>
@@ -362,10 +389,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[11px] text-blue-200/70 flex items-center gap-2">
-                  <Shield className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>Licensed to {db.organization.name}. Additional administrators and managers can be invited via Email and Password from the Administrators tab.</span>
-                </div>
+                {owner && <div className="space-y-2 text-xs">
+                  <p>For manual approval, send your plan (yearly or lifetime), payment reference and workspace ID to Nexus Path Studios.</p>
+                  <code className="block select-all break-all">{org.id}</code>
+                  <div className="flex gap-2">
+                    <input aria-label="Signed activation key" autoComplete="off" type="password" maxLength={2048}
+                      placeholder="Paste activation or renewal key" value={activation}
+                      onKeyDown={e=>{if(e.key==='Enter') e.preventDefault();}}
+                      onChange={e=>setActivation(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg p-2 bg-white text-slate-900" />
+                    <button type="button" disabled={activating || !activation.trim()} onClick={renew}
+                      className="rounded-lg px-4 py-2 bg-yellow-400 text-blue-950 font-bold disabled:opacity-60">
+                      {activating ? 'Checking…' : 'Activate'}
+                    </button>
+                  </div>
+                </div>}
               </div>
 
               {/* Organization Profile */}

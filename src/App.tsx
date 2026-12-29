@@ -1739,6 +1739,7 @@ export default function App() {
 
           {db && activeNav === 'settings' && (
             <SettingsView
+              licenseApi={apiFetch}
               db={db}
               currentAdmin={currentAdmin}
               onUpdateOrganization={handleUpdateOrganization}

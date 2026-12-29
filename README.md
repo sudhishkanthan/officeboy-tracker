@@ -93,3 +93,16 @@ For a return during the same business day, a Super Admin opens **Attendance → 
 Configure the timezone and working hours under organization settings. UTC timestamps remain unchanged. Business dates use the configured timezone, defaulting to Asia/Kolkata. For an overnight schedule such as 21:00 to 06:00, new logins up to and including the end minute belong to the preceding date. The active LAN session keeps its starting date across midnight. Existing historical records are not reclassified.
 
 Run `node tests/attendance.mjs` and `node tests/shift-end.mjs` with Node 24 to test the attendance handlers, timezone boundaries and shutdown queue. Verify real Windows shutdown and restart on a test workstation before deployment.
+
+## Offline licensing and manual approval
+
+Before shipping a host, use Node 24 on the developer workstation to run
+`node scripts/issue-license.mjs init /secure/issuer.pem` once. Replace the path with a protected location outside the project, restrict file permissions and keep a secure backup. The command prints the public verification key. Set that value as `OBT_LICENSE_PUBLIC_KEY` in the Office Boy host process environment and restart it. Use the same public key after updates. Never distribute the private file or place it in the app, repository or customer backup.
+
+1. During local setup, choose Yearly or Lifetime and send the displayed workspace ID, requested plan and payment reference to the issuer privately. Existing owners can find the ID in Settings → General.
+2. Independently verify payment and record the approval. On the developer machine run `node scripts/issue-license.mjs approve /secure/issuer.pem WORKSPACE_ID YEARLY` or use `LIFETIME`. Replace WORKSPACE_ID with the exact ID. Send the resulting signed key privately to the customer.
+3. Paste the key during company creation or use Activate in General settings as a super administrator. The signed plan determines access. Yearly validity starts at issuance. For early renewal append the verified prior expiry as an ISO UTC timestamp after YEARLY to preserve remaining time. The server rejects shorter or equal renewals and lifetime downgrades.
+
+An expired or unverifiable signed license blocks manual employee creation, device enrollment through the Devices API and legacy staff import. Existing attendance collection, automatic device association, sign-in, exports and renewal stay available. Older installations without a signed activation remain operational under Legacy until upgraded. Local recovery archives include activation. In-app restores retain the current host license.
+
+This offline model trusts the host, database and clock. It binds to the workspace ID, not physical hardware. It does not prevent full database cloning or provide remote revocation. Payment verification, issuance records and delivery are manual.

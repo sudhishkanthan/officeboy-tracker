@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { protectEmployees, type EmployeeCredential } from './employee-auth.ts';
 import { archives, atomicWrite, checkpoint, digest, snapshots } from './durable-json.ts';
 import fs from 'fs';
@@ -30,6 +31,7 @@ export interface StoredDeviceCredential {
 }
 
 export interface PersistentStorePayload {
+  activation?: string;
   db: DatabaseState;
   credentials: StoredAdminCredential[];
   deviceCredentials: StoredDeviceCredential[];
@@ -44,7 +46,7 @@ export function dashboardState(db: DatabaseState) {
 export function createBaseOrganization(): Organization {
   const now = new Date().toISOString();
   return {
-    id: `org_${Date.now()}`,
+    id: `org_${randomUUID()}`,
     name: '',
     legalName: '',
     industry: 'Corporate Operations',
