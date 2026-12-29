@@ -1,3 +1,4 @@
+import { productivityPercent } from '../utils/time-accounting';
 import { businessDate, shiftDate } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
@@ -85,7 +86,7 @@ const REPORT_TYPES: { id: ReportTypeKey; title: string; description: string }[] 
   {
     id: 'team_productivity',
     title: '8. Team Productivity Comparison',
-    description: 'Aggregated active hours, idle hours, and average productivity by team.',
+    description: 'Aggregated active hours, idle hours, and time-weighted productivity by team.',
   },
   {
     id: 'late_early',
@@ -349,7 +350,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         .map((w) => {
           const meta = getEmpMeta(w.employeeId);
           const total = w.activeSeconds + w.idleSeconds;
-          const pct = total > 0 ? Math.round((w.activeSeconds / total) * 100) : 0;
+          const pct = productivityPercent(w.productiveSeconds ?? 0, total);
           return {
             Date: w.date,
             EmployeeCode: meta.code,
@@ -433,6 +434,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         const idlSec = sessions.reduce((sum, s) => sum + s.idleSeconds, 0);
         const brkSec = sessions.reduce((sum, s) => sum + s.breakSeconds, 0);
         const tot = actSec + idlSec;
+        const productive = sessions.reduce((sum, s) => sum + (s.productiveSeconds ?? 0), 0);
         return {
           TeamName: team.name,
           TeamLead: team.leadName,
@@ -440,7 +442,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           ActiveHours: formatHoursDecimal(actSec),
           IdleHours: formatHoursDecimal(idlSec),
           BreakHours: formatHoursDecimal(brkSec),
-          TeamProductivityPercent: tot > 0 ? `${Math.round((actSec / tot) * 100)}%` : '0%',
+          TeamProductivityPercent: productivityPercent(productive, tot) + '%',
         };
       });
     }

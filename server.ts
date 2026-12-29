@@ -1,3 +1,4 @@
+import { timeTotals } from './src/utils/time-accounting.ts';
 import { businessDate, validSchedule } from './src/utils/business-time.ts';
 import { allowLogin, closedShift, disconnect, finishDay, reopenDay, timeoutMs } from './src/server/attendance.ts';
 import express, { Request, Response, NextFunction } from 'express';
@@ -2377,11 +2378,7 @@ async function startServer() {
         att.firstLoginAt = effectiveLoginAt;
       }
     }
-    att.activeSeconds = Math.max(att.activeSeconds, ws.activeSeconds);
-    att.idleSeconds = Math.max(att.idleSeconds, ws.idleSeconds);
-    att.breakSeconds = Math.max(att.breakSeconds, ws.breakSeconds);
     if (!att.correctedByAdminId) att.lastLogoutAt = null;
-    att.totalTrackedSeconds = att.activeSeconds + att.idleSeconds + att.breakSeconds;
     att.updatedAt = now;
 
     // 3. Update Timesheet Record (Lively Tracking in Timesheets View)
@@ -2421,14 +2418,12 @@ async function startServer() {
       }
     }
     if (ts) {
-      ts.activeSeconds = Math.max(ts.activeSeconds, ws.activeSeconds);
-      ts.idleSeconds = Math.max(ts.idleSeconds, ws.idleSeconds);
-      ts.breakSeconds = Math.max(ts.breakSeconds, ws.breakSeconds);
       if (ts.calculationStatus !== 'Corrected') {
+        Object.assign(ts, timeTotals(ws));
         ts.systemLogoutAt = null;
         ts.calculationStatus = 'In Progress';
       }
-      ts.totalTrackedSeconds = ts.activeSeconds + ts.idleSeconds + ts.breakSeconds;
+      Object.assign(att, timeTotals(ts));
       if (effectiveLastPingAt > (ts.lastActivityAt || '')) {
         ts.lastActivityAt = effectiveLastPingAt;
       }
@@ -2749,11 +2744,10 @@ async function startServer() {
           const value = req.body[key];
           if (Number.isInteger(value) && value >= 0 && value <= 86400) ws[key] = Math.max(ws[key], value);
         }
-        const totals = { activeSeconds: ws.activeSeconds, idleSeconds: ws.idleSeconds,
-          breakSeconds: ws.breakSeconds, totalTrackedSeconds: ws.activeSeconds + ws.idleSeconds + ws.breakSeconds };
+        const totals = timeTotals(ws);
         const att = store.db.attendanceRecords.find(a => a.employeeId === emp.id && a.date === today);
         const ts = store.db.timesheets.find(t => t.employeeId === emp.id && t.date === today);
-        if (att && !att.correctedByAdminId) Object.assign(att, totals);
+        if (att) Object.assign(att, ts?.calculationStatus === 'Corrected' ? timeTotals(ts) : totals);
         if (ts && ts.calculationStatus !== 'Corrected') Object.assign(ts, totals);
       }
       if (emp.currentStatus === 'Offline') activeLanSessions.delete(emp.id);
@@ -3498,12 +3492,10 @@ async function startServer() {
       } else {
         ts.firstActivityAt = ws.firstActivityAt;
         ts.lastActivityAt = ws.lastActivityAt;
-        ts.activeSeconds = ws.activeSeconds;
-        ts.idleSeconds = ws.idleSeconds;
-        ts.breakSeconds = ws.breakSeconds;
-        ts.totalTrackedSeconds = ws.activeSeconds + ws.idleSeconds;
+        if (ts.calculationStatus !== 'Corrected') Object.assign(ts, timeTotals(ws));
         ts.updatedAt = now;
       }
+      Object.assign(att, timeTotals(ts));
 
       if (eventType) {
         const newEv = {
@@ -3746,10 +3738,18 @@ async function startServer() {
       return;
     }
 
-    if (typeof activeSeconds === 'number') ts.activeSeconds = Math.max(0, activeSeconds);
-    if (typeof idleSeconds === 'number') ts.idleSeconds = Math.max(0, idleSeconds);
-    if (typeof breakSeconds === 'number') ts.breakSeconds = Math.max(0, breakSeconds);
-    ts.totalTrackedSeconds = ts.activeSeconds + ts.idleSeconds;
+    const counters = {
+      activeSeconds: activeSeconds === undefined ? ts.activeSeconds : activeSeconds,
+      idleSeconds: idleSeconds === undefined ? ts.idleSeconds : idleSeconds,
+      breakSeconds: breakSeconds === undefined ? ts.breakSeconds : breakSeconds,
+    };
+    if (Object.values(counters).some(n => !Number.isSafeInteger(n) || n < 0 || n > 86400)) {
+      res.status(400).json({ error: 'Each duration must be between 0 and 86400 whole seconds.' });
+      return;
+    }
+    Object.assign(ts, timeTotals(counters));
+    const linkedAttendance = store.db.attendanceRecords.find(a => a.employeeId === ts.employeeId && a.date === ts.date);
+    if (linkedAttendance) Object.assign(linkedAttendance, timeTotals(ts));
     if (attendanceStatus) ts.attendanceStatus = attendanceStatus;
     ts.calculationStatus = calculationStatus || 'Corrected';
     ts.correctedByAdminId = admin.id;

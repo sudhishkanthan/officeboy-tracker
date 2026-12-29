@@ -1,3 +1,4 @@
+import { isTrackerApp } from '../utils/time-accounting';
 import React, { useState, useMemo, useRef } from 'react';
 import {
   Activity,
@@ -154,54 +155,9 @@ export const ProductivityAnalysisView: React.FC<ProductivityAnalysisViewProps> =
   );
   const totalMouseEvents = filteredSessions.reduce((s, w) => s + w.mouseEventsCount, 0);
 
-  // Ensure tracker application is never calculated in productiveAppSec
-  const isTrackerApp = (exe = '', name = '') => {
-    const lExe = exe.toLowerCase();
-    const lName = name.toLowerCase();
-    return (
-      lExe.includes('office boy') ||
-      lExe.includes('officeboy') ||
-      lExe.includes('telemetry-collector') ||
-      lExe === 'electron.exe' ||
-      lExe === 'electron' ||
-      lName.includes('office boy tracker')
-    );
-  };
-
-  const productiveAppSec = filteredAppUsages
-    .filter((u) => !isTrackerApp(u.executableName, u.applicationName))
-    .filter((u) => {
-      const rule = db.applicationCategories.find(
-        (c) =>
-          c.executableName.toLowerCase() === (u.executableName || '').toLowerCase().trim() ||
-          (u.applicationName && c.applicationName.toLowerCase() === u.applicationName.toLowerCase().trim())
-      );
-      return (rule ? rule.productivity : 'Neutral') === 'Productive';
-    })
-    .reduce((s, u) => s + u.durationSeconds, 0);
-
-  const nonproductiveAppSec = filteredAppUsages
-    .filter((u) => {
-      const rule = db.applicationCategories.find(
-        (c) =>
-          c.executableName.toLowerCase() === (u.executableName || '').toLowerCase().trim() ||
-          (u.applicationName && c.applicationName.toLowerCase() === u.applicationName.toLowerCase().trim())
-      );
-      return (rule ? rule.productivity : 'Neutral') === 'Nonproductive';
-    })
-    .reduce((s, u) => s + u.durationSeconds, 0);
-
-  const neutralAppSec = filteredAppUsages
-    .filter((u) => {
-      if (isTrackerApp(u.executableName, u.applicationName)) return true;
-      const rule = db.applicationCategories.find(
-        (c) =>
-          c.executableName.toLowerCase() === (u.executableName || '').toLowerCase().trim() ||
-          (u.applicationName && c.applicationName.toLowerCase() === u.applicationName.toLowerCase().trim())
-      );
-      return (rule ? rule.productivity : 'Neutral') === 'Neutral';
-    })
-    .reduce((s, u) => s + u.durationSeconds, 0);
+  const productiveAppSec = filteredSessions.reduce((s,w) => s + (w.productiveSeconds ?? 0), 0);
+  const nonproductiveAppSec = filteredSessions.reduce((s,w) => s + (w.nonproductiveSeconds ?? 0), 0);
+  const neutralAppSec = totalActiveSec - productiveAppSec - nonproductiveAppSec;
 
   // Employee comparison chart data
   const employeeComparisonChart = useMemo(() => {

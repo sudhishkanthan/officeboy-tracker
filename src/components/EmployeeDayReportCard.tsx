@@ -1,3 +1,4 @@
+import { productivityPercent } from '../utils/time-accounting';
 import { businessDate } from '../utils/business-time';
 import React, { useState } from 'react';
 import {
@@ -102,25 +103,17 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
 
   const activeSec = workSession?.activeSeconds ?? attendanceRecord?.activeSeconds ?? timesheet?.activeSeconds ?? 0;
   const idleSec = workSession?.idleSeconds ?? attendanceRecord?.idleSeconds ?? timesheet?.idleSeconds ?? 0;
-  const breakSec = attendanceRecord?.breakSeconds ?? timesheet?.breakSeconds ?? 0;
-  const totalSec = attendanceRecord?.totalTrackedSeconds ?? timesheet?.totalTrackedSeconds ?? (activeSec + idleSec);
+  const breakSec = workSession?.breakSeconds ?? timesheet?.breakSeconds ?? attendanceRecord?.breakSeconds ?? 0;
+  const totalSec = activeSec + idleSec;
 
   // Calculate productive duration from appUsages
   const dayApps = (db?.applicationUsages || appUsages || []).filter(
     (u) => u.employeeId === employee.id && u.date === selectedDate
   );
 
-  let calculatedProdSec = 0;
-  dayApps.forEach((u) => {
-    if (u.productivity === 'Productive') {
-      calculatedProdSec += u.durationSeconds;
-    }
-  });
+  const prodSec = workSession?.productiveSeconds ?? 0;
 
-  // Production timing: use configured productive duration or fallback to active work time
-  const prodSec = calculatedProdSec > 0 ? calculatedProdSec : activeSec;
-
-  const productivityRate = totalSec > 0 ? Math.min(100, Math.round((prodSec / totalSec) * 100)) : 0;
+  const productivityRate = productivityPercent(prodSec, totalSec);
 
   const punchIn = attendanceRecord?.firstLoginAt || workSession?.systemLoginAt || timesheet?.systemLoginAt;
   const punchOut = attendanceRecord?.lastLogoutAt || workSession?.systemLogoutAt || timesheet?.systemLogoutAt;

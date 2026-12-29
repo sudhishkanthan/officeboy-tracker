@@ -186,6 +186,9 @@ export interface AgentHeartbeat {
 }
 
 export interface WorkSession {
+  // Derived for reporting only.
+  productiveSeconds?: number;
+  nonproductiveSeconds?: number;
   resumeApprovedBy?: string;
   resumeApprovedAt?: string;
   closeReason?: 'shutdown' | 'end-shift';

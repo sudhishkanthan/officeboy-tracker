@@ -104,82 +104,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   }, [todayStr]);
   const [showAllDates, setShowAllDates] = useState<boolean>(false);
 
-  // Synthesize unified attendance records so no historical day from workSessions/timesheets is ever lost
   const dailyFilteredRecords = useMemo(() => {
-    const recordsMap = new Map<string, AttendanceRecord>();
-
-    // 1. Ingest existing attendance records
-    db.attendanceRecords.forEach((rec) => {
-      recordsMap.set(`${rec.employeeId}_${rec.date}`, { ...rec });
-    });
-
-    // 2. Cross-reference workSessions to ensure previous days always show as present
-    db.workSessions.forEach((ws) => {
-      const key = `${ws.employeeId}_${ws.date}`;
-      const existing = recordsMap.get(key);
-      const totalSec = (ws.activeSeconds || 0) + (ws.idleSeconds || 0) + (ws.breakSeconds || 0);
-      if (!existing && (totalSec > 0 || ws.firstActivityAt || ws.systemLoginAt)) {
-        recordsMap.set(key, {
-          id: `att_ws_${ws.id}`,
-          employeeId: ws.employeeId,
-          date: ws.date,
-          status: 'Present',
-          firstLoginAt: ws.systemLoginAt || ws.firstActivityAt,
-          lastLogoutAt: ws.systemLogoutAt,
-          totalTrackedSeconds: totalSec,
-          activeSeconds: ws.activeSeconds || 0,
-          idleSeconds: ws.idleSeconds || 0,
-          breakSeconds: ws.breakSeconds || 0,
-          lateMinutes: 0,
-          earlyLeaveMinutes: 0,
-          correctedByAdminId: null,
-          correctionNote: null,
-          isDemoRecord: false,
-          updatedAt: ws.lastActivityAt || new Date().toISOString(),
-        });
-      } else if (existing) {
-        if (ws.activeSeconds > existing.activeSeconds) {
-          existing.activeSeconds = ws.activeSeconds;
-        }
-        if (ws.idleSeconds > existing.idleSeconds) {
-          existing.idleSeconds = ws.idleSeconds;
-        }
-        if (ws.breakSeconds > existing.breakSeconds) {
-          existing.breakSeconds = ws.breakSeconds;
-        }
-        existing.totalTrackedSeconds = Math.max(existing.totalTrackedSeconds, totalSec);
-      }
-    });
-
-    // 3. Cross-reference timesheets
-    db.timesheets.forEach((ts) => {
-      const key = `${ts.employeeId}_${ts.date}`;
-      const existing = recordsMap.get(key);
-      if (!existing && (ts.totalTrackedSeconds > 0 || ts.firstActivityAt)) {
-        recordsMap.set(key, {
-          id: `att_ts_${ts.id}`,
-          employeeId: ts.employeeId,
-          date: ts.date,
-          status: ts.attendanceStatus || 'Present',
-          firstLoginAt: ts.systemLoginAt || ts.firstActivityAt,
-          lastLogoutAt: ts.systemLogoutAt,
-          totalTrackedSeconds: ts.totalTrackedSeconds || 0,
-          activeSeconds: ts.activeSeconds || 0,
-          idleSeconds: ts.idleSeconds || 0,
-          breakSeconds: ts.breakSeconds || 0,
-          lateMinutes: 0,
-          earlyLeaveMinutes: 0,
-          correctedByAdminId: ts.correctedByAdminId,
-          correctionNote: ts.correctionReason,
-          isDemoRecord: false,
-          updatedAt: ts.updatedAt || new Date().toISOString(),
-        });
-      }
-    });
-
-    const allSynthesized = Array.from(recordsMap.values());
-
-    return allSynthesized
+    return db.attendanceRecords
       .filter((rec) => {
         if (empFilter !== 'ALL' && rec.employeeId !== empFilter) return false;
         if (statusFilter !== 'ALL' && rec.status !== statusFilter) return false;
@@ -694,7 +620,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {onResumeShift && closed && rec.lastLogoutAt && !rec.correctedByAdminId && rec.date === todayStr && (
+                            {onResumeShift && !rec.id.startsWith('derived:') && closed && rec.lastLogoutAt && !rec.correctedByAdminId && rec.date === todayStr && (
                               <button type="button" disabled={!!resuming || !!closed.resumeApprovedAt}
                                 title="Approve one return. Tracking restarts at the next employee sign-in."
                                 className="px-2 py-1 rounded bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
@@ -723,6 +649,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             )}
                             <button
                               type="button"
+                              disabled={rec.id.startsWith('derived:')}
                               onClick={() => openCorrection(rec)}
                               className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >

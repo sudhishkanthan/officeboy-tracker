@@ -1,3 +1,4 @@
+import { timeTotals } from '../src/utils/time-accounting.ts';
 // Node 24. Exercise the LAN handlers with a controlled clock and in-memory transports.
 import { stripTypeScriptTypes } from 'node:module';
 import fs from 'node:fs';
@@ -23,7 +24,7 @@ const routes = new Map();
 let sweep;
 function start() {
   const env = {
-    ...attendance, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
+    ...attendance, timeTotals, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
     app:{post(paths,...handlers){
       for (const path of [paths].flat()) routes.set(path,(req,res) => {
         const chain = handlers.slice();
@@ -118,8 +119,19 @@ const overnight=login();
 time=Date.parse('2026-01-02T19:00:00Z');
 pulse(600,overnight);
 time=Date.parse('2026-01-03T00:30:00Z');
-pulse(900,overnight);
+time += 1000;
+send('status',{status:'Active',sessionStartedAt:overnight,lastPingAt:iso(),activeSeconds:900,idleSeconds:60,breakSeconds:120});
+const sheet = db.timesheets.find(t => t.date === '2026-01-02');
+assert.equal(sheet.totalTrackedSeconds,960);
+assert.equal(sheet.breakSeconds,120);
+Object.assign(sheet,{calculationStatus:'Corrected',activeSeconds:300,idleSeconds:30,breakSeconds:40,totalTrackedSeconds:330});
+time += 2000;
+pulse(902,overnight);
+assert.equal(sheet.activeSeconds,300);
+assert.equal(db.attendanceRecords[1].totalTrackedSeconds,330);
 assert(send('disconnect',{reason:'shutdown',sessionStartedAt:overnight,endedAt:iso()}).confirmed);
+assert.equal(sheet.totalTrackedSeconds,330);
+assert.equal(db.attendanceRecords[1].breakSeconds,40);
 assert.equal(db.attendanceRecords.length,2);
 assert.equal(db.attendanceRecords[1].date,'2026-01-02');
 assert.equal(db.attendanceRecords[1].lastLogoutAt,iso());

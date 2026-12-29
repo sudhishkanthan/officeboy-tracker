@@ -216,78 +216,15 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
           outTimeDisplay = 'Pending sync';
         }
 
-        // 2. Compute Tracked Durations (Active, Idle, Break, Total) from actual recorded heartbeats
-        const sumWsActive = daySessions.reduce((acc, w) => acc + (w.activeSeconds || 0), 0);
-        const sumWsIdle = daySessions.reduce((acc, w) => acc + (w.idleSeconds || 0), 0);
-        const sumWsBreak = daySessions.reduce((acc, w) => acc + (w.breakSeconds || 0), 0);
-
-        const activeSec = Math.max(ts?.activeSeconds ?? 0, sumWsActive, att?.activeSeconds ?? 0);
-        const idleSec = Math.max(ts?.idleSeconds ?? 0, sumWsIdle, att?.idleSeconds ?? 0);
-        const breakSec = Math.max(ts?.breakSeconds ?? 0, sumWsBreak, att?.breakSeconds ?? 0);
-        const totalSec = activeSec + idleSec + breakSec;
-
-        // 3. Application Usages & Accurate Productivity Breakdown
-        // Office Boy Tracker is strictly Neutral and excluded from productive calculation.
-        // Applications only count as Productive if explicitly configured by the user in db.applicationCategories.
-        const dayApps = db.applicationUsages.filter(
-          (u) => u.employeeId === emp.id && u.date === dateStr
-        );
-        let rawProdSec = 0;
-        let rawUnprodSec = 0;
-        let rawNeutralSec = 0;
-
-        dayApps.forEach((u) => {
-          const lowerExe = (u.executableName || '').toLowerCase().trim();
-          const lowerApp = (u.applicationName || '').toLowerCase().trim();
-
-          // Intercept Office Boy Tracker
-          const isTracker =
-            lowerExe.includes('office boy') ||
-            lowerExe.includes('officeboy') ||
-            lowerExe.includes('telemetry-collector') ||
-            lowerExe === 'electron.exe' ||
-            lowerExe === 'electron' ||
-            lowerApp.includes('office boy tracker');
-
-          if (isTracker) {
-            rawNeutralSec += u.durationSeconds;
-            return;
-          }
-
-          // Match against user-configured rules only (no presets or assumptions)
-          const rule = db.applicationCategories.find(
-            (c) =>
-              c.executableName.toLowerCase() === lowerExe ||
-              (c.applicationName && c.applicationName.toLowerCase() === lowerApp)
-          );
-
-          const classification = rule ? rule.productivity : 'Neutral';
-
-          if (classification === 'Productive') rawProdSec += u.durationSeconds;
-          else if (classification === 'Nonproductive') rawUnprodSec += u.durationSeconds;
-          else rawNeutralSec += u.durationSeconds;
-        });
-
-        // 4. Exact Mathematical Reconciliation:
-        // Productive + Neutral + Unproductive ALWAYS equals Active!
-        let prodSec = 0;
-        let unprodSec = 0;
-        let neutralSec = 0;
-
-        if (activeSec > 0) {
-          if (rawProdSec + rawUnprodSec > activeSec) {
-            const factor = activeSec / (rawProdSec + rawUnprodSec);
-            prodSec = Math.round(rawProdSec * factor);
-            unprodSec = Math.round(rawUnprodSec * factor);
-            neutralSec = Math.max(0, activeSec - prodSec - unprodSec);
-          } else {
-            prodSec = rawProdSec;
-            unprodSec = rawUnprodSec;
-            neutralSec = Math.max(0, activeSec - prodSec - unprodSec);
-          }
-        }
-
-        if (totalSec > 0 || inIso) {
+        const session = daySessions[0];
+        const activeSec = ts?.activeSeconds ?? 0;
+        const idleSec = ts?.idleSeconds ?? 0;
+        const breakSec = ts?.breakSeconds ?? 0;
+        const totalSec = activeSec + idleSec;
+        const prodSec = session?.productiveSeconds ?? 0;
+        const unprodSec = session?.nonproductiveSeconds ?? 0;
+        const neutralSec = activeSec - prodSec - unprodSec;
+        if (totalSec > 0 || breakSec > 0 || inIso) {
           totalWorkedSum += totalSec;
           activeSum += activeSec;
           idleSum += idleSec;
@@ -322,7 +259,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
           neutral: formatDurationPill(neutralSec),
           unproductive: formatDurationPill(unprodSec),
           outTime: outTimeDisplay,
-          hasActivity: totalSec > 0 || Boolean(inIso),
+          hasActivity: totalSec > 0 || breakSec > 0 || Boolean(inIso),
         };
       });
 
@@ -360,55 +297,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
 
   // Unified Audit Table Timesheets (merged from timesheets, workSessions & attendance so no record is ever missing)
   const auditTableTimesheets = useMemo(() => {
-    const tsMap = new Map<string, Timesheet>();
-
-    // 1. Ingest existing timesheets
-    db.timesheets.forEach((ts) => {
-      tsMap.set(`${ts.employeeId}_${ts.date}`, { ...ts });
-    });
-
-    // 2. Synthesize from workSessions
-    db.workSessions.forEach((ws) => {
-      const key = `${ws.employeeId}_${ws.date}`;
-      const existing = tsMap.get(key);
-      const totalSec = (ws.activeSeconds || 0) + (ws.idleSeconds || 0) + (ws.breakSeconds || 0);
-      if (!existing && (totalSec > 0 || ws.firstActivityAt || ws.systemLoginAt)) {
-        tsMap.set(key, {
-          id: `ts_ws_${ws.id}`,
-          employeeId: ws.employeeId,
-          date: ws.date,
-          systemLoginAt: ws.systemLoginAt || ws.firstActivityAt,
-          systemLogoutAt: ws.systemLogoutAt,
-          firstActivityAt: ws.firstActivityAt || ws.systemLoginAt,
-          lastActivityAt: ws.lastActivityAt,
-          totalTrackedSeconds: totalSec,
-          activeSeconds: ws.activeSeconds || 0,
-          idleSeconds: ws.idleSeconds || 0,
-          breakSeconds: ws.breakSeconds || 0,
-          offlineSeconds: 0,
-          sessionCount: 1,
-          attendanceStatus: 'Present',
-          calculationStatus: ws.status === 'Completed' ? 'Finalized' : 'In Progress',
-          correctedByAdminId: null,
-          correctionReason: null,
-          isDemoRecord: false,
-          updatedAt: ws.lastActivityAt || new Date().toISOString(),
-        });
-      } else if (existing) {
-        if (ws.activeSeconds > existing.activeSeconds) {
-          existing.activeSeconds = ws.activeSeconds;
-        }
-        if (ws.idleSeconds > existing.idleSeconds) {
-          existing.idleSeconds = ws.idleSeconds;
-        }
-        if (ws.breakSeconds > existing.breakSeconds) {
-          existing.breakSeconds = ws.breakSeconds;
-        }
-        existing.totalTrackedSeconds = Math.max(existing.totalTrackedSeconds, totalSec);
-      }
-    });
-
-    return Array.from(tsMap.values())
+    return db.timesheets
       .filter((ts) => {
         if (selectedEmpId !== 'ALL' && ts.employeeId !== selectedEmpId) return false;
         if (rangePreset === 'today' && ts.date !== todayStr) return false;
@@ -666,7 +555,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
 
                         {/* Total */}
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-600 dark:text-slate-400 font-medium">Total</span>
+                          <span className="text-slate-600 dark:text-slate-400 font-medium">Total Tracked</span>
                           <span className="bg-[#F1EDFD] dark:bg-indigo-950/60 text-[#6366F1] dark:text-indigo-400 font-bold px-3 py-1 rounded-full text-xs min-w-[70px] text-center">
                             {card.total}
                           </span>
@@ -754,9 +643,9 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Total Worked */}
+                      {/* Total Tracked */}
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-600 dark:text-slate-400 font-medium">Total Worked</span>
+                        <span className="text-slate-600 dark:text-slate-400 font-medium">Total Tracked</span>
                         <span className="bg-[#F1EDFD] dark:bg-indigo-950/60 text-[#6366F1] dark:text-indigo-400 font-bold px-3 py-1 rounded-full text-xs min-w-[70px] text-center">
                           {summaryCard.totalWorked}
                         </span>
@@ -899,6 +788,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
                         <td className="py-3 px-3 text-right">
                           <button
                             type="button"
+                            disabled={ts.id.startsWith('derived:')}
                             onClick={() => openCorrectionModal(ts)}
                             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
                             title="Audit / Correct Record"

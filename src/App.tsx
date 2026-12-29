@@ -1,3 +1,4 @@
+import { reportingData } from './utils/time-accounting';
 import { businessDate } from './utils/business-time';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { io } from 'socket.io-client';
@@ -150,6 +151,7 @@ export default function App() {
     return null;
   });
   const [db, setDb] = useState<DatabaseState | null>(null);
+  const reportDb = React.useMemo(() => db && reportingData(db), [db]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
@@ -637,7 +639,6 @@ export default function App() {
         const safeA = Math.max(0, Number(activeSeconds) || 0);
         const safeI = Math.max(0, Number(idleSeconds) || 0);
         const safeB = Math.max(0, Number(breakSeconds) || 0);
-        const total = safeA + safeI + safeB;
         return {
           ...prevDb,
           employees: nextEmployees,
@@ -654,13 +655,13 @@ export default function App() {
               : w
           ),
           timesheets: prevDb.timesheets.map((t) =>
-            t.employeeId === employeeId && t.date === todayIso
+            t.employeeId === employeeId && t.date === todayIso && t.calculationStatus !== 'Corrected'
               ? {
                   ...t,
                   activeSeconds: Math.max(t.activeSeconds, safeA),
                   idleSeconds: Math.max(t.idleSeconds, safeI),
                   breakSeconds: Math.max(t.breakSeconds, safeB),
-                  totalTrackedSeconds: Math.max(t.totalTrackedSeconds, total),
+                  totalTrackedSeconds: Math.max(t.activeSeconds, safeA) + Math.max(t.idleSeconds, safeI),
                   lastActivityAt: lastPingAt || t.lastActivityAt,
                   calculationStatus: t.calculationStatus,
                 }
@@ -941,7 +942,7 @@ export default function App() {
               ...cur,
               activeSeconds: nextActive,
               idleSeconds: nextIdle,
-              totalTrackedSeconds: nextActive + nextIdle + (cur.breakSeconds || 0),
+              totalTrackedSeconds: nextActive + nextIdle,
               lastLogoutAt: isHistAlive ? null : (cur.lastLogoutAt || histLogout),
             };
           } else {
@@ -1005,11 +1006,11 @@ export default function App() {
             const cur = updatedTimesheets[tsIndex];
             const nextActive = Math.max(cur.activeSeconds, activeSec);
             const nextIdle = Math.max(cur.idleSeconds, idleSec);
-            updatedTimesheets[tsIndex] = {
+            if (cur.calculationStatus !== 'Corrected') updatedTimesheets[tsIndex] = {
               ...cur,
               activeSeconds: nextActive,
               idleSeconds: nextIdle,
-              totalTrackedSeconds: nextActive + nextIdle + (cur.breakSeconds || 0),
+              totalTrackedSeconds: nextActive + nextIdle,
               systemLogoutAt: isHistAlive ? null : (cur.systemLogoutAt || histLogout),
               calculationStatus: histLogout ? 'Finalized' : 'In Progress',
             };
@@ -1838,7 +1839,7 @@ export default function App() {
         <main className="flex-1 p-6 overflow-y-auto">
           {db && activeNav === 'dashboard' && (
             <DashboardView
-              db={db}
+              db={reportDb!}
               adminName={currentAdmin?.name || 'System Administrator'}
               searchQuery={globalSearch}
               onSelectEmployeeDetail={() => setActiveNav('my_team')}
@@ -1872,7 +1873,7 @@ export default function App() {
 
           {db && activeNav === 'productivity' && (
             <ProductivityAnalysisView
-              db={db}
+              db={reportDb!}
               onUpdateIdleThreshold={handleUpdateIdleThreshold}
               onUpdateCategoryProductivity={handleUpdateCategoryProductivity}
               onAddCategoryRule={handleAddCategoryRule}
@@ -1881,7 +1882,7 @@ export default function App() {
 
           {db && activeNav === 'timesheets' && (
             <TimesheetsView
-              db={db}
+              db={reportDb!}
               onCorrectTimesheet={handleCorrectTimesheet}
               onViewReportCard={(emp) => setDayReportEmployee(emp)}
             />
@@ -1893,7 +1894,7 @@ export default function App() {
 
           {db && activeNav === 'attendance' && (
             <AttendanceView
-              db={db}
+              db={reportDb!}
               onResumeShift={currentAdmin?.role === 'SUPER_ADMIN' ? async id => {
                 const updated = await apiFetch('/api/attendance/' + encodeURIComponent(id) + '/resume', {method:'POST'});
                 setDb(updated);
@@ -1904,7 +1905,7 @@ export default function App() {
           )}
 
           {db && activeNav === 'reports' && (
-            <ReportsAnalyticsView db={db} onLogReportExport={handleLogReportExport} />
+            <ReportsAnalyticsView db={reportDb!} onLogReportExport={handleLogReportExport} />
           )}
 
           {db && activeNav === 'employee_management' && (
@@ -2014,7 +2015,7 @@ export default function App() {
                 t.date === businessDate(Date.now(), db?.organization)
             )}
             appUsages={db.applicationUsages}
-            db={db}
+              db={reportDb!}
             organizationName={db.organization.name}
           />
         )}

@@ -1,3 +1,4 @@
+import { productivityPercent } from '../utils/time-accounting';
 import { businessDate, shiftDate, localParts } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
@@ -90,7 +91,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const activeEmployees = db.employees.filter((e) => e.employmentStatus === 'Active');
   const filteredSessions = db.workSessions.filter((w) => isDateInSelectedRange(w.date));
   const filteredAttendance = db.attendanceRecords.filter((a) => isDateInSelectedRange(a.date));
-  const filteredAppUsage = db.applicationUsages.filter((u) => isDateInSelectedRange(u.date));
 
   // Core Employee Monitoring KPIs
   const totalEmployeesCount = activeEmployees.length;
@@ -108,18 +108,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const currentlyIdleCount = activeEmployees.filter((e) => e.currentStatus === 'Idle').length;
   const onBreakCount = activeEmployees.filter((e) => e.currentStatus === 'On Break').length;
 
-  const totalProductiveSeconds = filteredAppUsage
-    .filter((u) => u.productivity === 'Productive')
-    .reduce((sum, u) => sum + u.durationSeconds, 0);
+  const totalProductiveSeconds = filteredSessions.reduce((sum, s) => sum + (s.productiveSeconds ?? 0), 0);
 
   const totalActiveSeconds = filteredSessions.reduce((sum, s) => sum + s.activeSeconds, 0);
   const totalIdleSeconds = filteredSessions.reduce((sum, s) => sum + s.idleSeconds, 0);
   const totalTrackedSeconds = totalActiveSeconds + totalIdleSeconds;
 
-  const averageProductivityPct =
-    totalTrackedSeconds > 0
-      ? Math.min(100, Math.round((totalActiveSeconds / totalTrackedSeconds) * 100))
-      : 0;
+  const averageProductivityPct = productivityPercent(totalProductiveSeconds, totalTrackedSeconds);
 
   const onlineDevicesCount = db.devices.filter((d) => d.isOnline && d.isAuthorized).length;
 
@@ -147,13 +142,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Right Chart: Productivity & Active Hours Flow (Supports BAR | LINE | AREA switcher)
   const productivityFlowData = useMemo(() => {
-    const byDate = new Map<string, { activeHrs: number; idleHrs: number; prodPct: number }>();
+    const byDate = new Map<string, { activeHrs: number; idleHrs: number }>();
     filteredSessions.forEach((s) => {
-      const cur = byDate.get(s.date) || { activeHrs: 0, idleHrs: 0, prodPct: 0 };
+      const cur = byDate.get(s.date) || { activeHrs: 0, idleHrs: 0 };
       cur.activeHrs = Number((cur.activeHrs + s.activeSeconds / 3600).toFixed(2));
       cur.idleHrs = Number((cur.idleHrs + s.idleSeconds / 3600).toFixed(2));
-      const tot = cur.activeHrs + cur.idleHrs;
-      cur.prodPct = tot > 0 ? Math.round((cur.activeHrs / tot) * 100) : 0;
       byDate.set(s.date, cur);
     });
     const dates = Array.from(byDate.keys()).sort();
@@ -178,7 +171,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {
         tag: 'WORKFORCE PRODUCTIVITY',
         date: todayStr,
-        title: `PRODUCTIVE TIME TODAY: ${formatDuration(totalProductiveSeconds).toUpperCase()} (${averageProductivityPct}% AVG SCORE)`,
+        title: `PRODUCTIVE TIME: ${formatDuration(totalProductiveSeconds).toUpperCase()} (${averageProductivityPct}% AVG SCORE)`,
         summary: `Active time: ${formatDuration(totalActiveSeconds)} · Idle time: ${formatDuration(
           totalIdleSeconds
         )} · Absent today: ${absentTodayCount} staff · Idle threshold: ${Math.round(
