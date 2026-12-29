@@ -1,3 +1,5 @@
+import type { CloudSessionPayload } from './services/firebase';
+import { withCloudHistory, cloudEmployee, cloudEventKey } from './utils/cloud-session';
 import { reportingData } from './utils/time-accounting';
 import { businessDate } from './utils/business-time';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -65,7 +67,6 @@ import { FirebaseConfigModal } from './components/FirebaseConfigModal';
 import {
   isFirebaseConfigured,
   syncDatabaseToFirebase,
-  subscribeToFirebaseEmployees,
   syncCompanyToFirebase,
   addCompanyMemberToFirebase,
   removeCompanyMemberFromFirebase,
@@ -151,7 +152,8 @@ export default function App() {
     return null;
   });
   const [db, setDb] = useState<DatabaseState | null>(null);
-  const reportDb = React.useMemo(() => db && reportingData(db), [db]);
+  const [cloudHistory, setCloudHistory] = useState<CloudSessionPayload[]>([]);
+  const reportDb = React.useMemo(() => db && reportingData(withCloudHistory(db, cloudHistory)), [db, cloudHistory]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
@@ -680,15 +682,21 @@ export default function App() {
     };
   }, [authToken, loadBootstrap]);
 
+  const latestDb = useRef(db);
+  latestDb.current = db;
+  const syncing = useRef(false);
   // Realtime Google Firebase 2-Way Cloud Sync (Background Sync Loop)
   useEffect(() => {
     if (!db || !authToken || !isFirebaseConfigured()) return;
 
     let isMounted = true;
     const syncToCloud = async () => {
+      const snapshot = latestDb.current;
+      if (!snapshot || syncing.current || !isMounted) return;
+      syncing.current = true;
       try {
         setCloudSyncStatus('syncing');
-        await syncDatabaseToFirebase(db);
+        await syncDatabaseToFirebase(snapshot);
         if (isMounted) {
           setCloudSyncStatus('synced');
           setLastCloudSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
@@ -696,6 +704,8 @@ export default function App() {
       } catch (err) {
         console.warn('[Firebase Cloud Sync] Background sync warning:', err);
         if (isMounted) setCloudSyncStatus('error');
+      } finally {
+        syncing.current = false;
       }
     };
 
@@ -715,134 +725,52 @@ export default function App() {
   const employeesRef = useRef<Employee[]>([]);
   employeesRef.current = db?.employees || [];
 
-  // Clock-skew-proof remote heartbeat tracker (measures age using Admin PC's own clock when lastPingAt CHANGES!)
-  const cloudPingTrackerRef = useRef<Map<string, { lastPingAt: string; receivedAtMs: number; isInitial: boolean }>>(new Map());
-
-  // Subscribe to real-time employee presence and live cloud sessions from Firebase
+  // Attendance comes only from company-scoped sessions reconciled by the server.
   useEffect(() => {
-    if (!authToken || !isFirebaseConfigured()) return;
-
-    const checkPingAlive = (key: string, dateStr: string | undefined, lastPingIso: string | undefined, status: string): { alive: boolean; adminClockPingIso: string } => {
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      if (!lastPingIso || !status || status === 'Offline') {
-        cloudPingTrackerRef.current.delete(key);
-        return { alive: false, adminClockPingIso: lastPingIso || nowIso };
-      }
-      const prev = cloudPingTrackerRef.current.get(key);
-      if (!prev) {
-        // First snapshot seen after Admin opened: allow 5-min clock skew tolerance
-        const lastMs = new Date(lastPingIso).getTime();
-        const ageMs = isNaN(lastMs) ? Infinity : nowMs - lastMs;
-        const initiallyRecent = ageMs >= -10 * 60_000 && ageMs <= 5 * 60_000;
-        cloudPingTrackerRef.current.set(key, { lastPingAt: lastPingIso, receivedAtMs: nowMs, isInitial: true });
-        return { alive: initiallyRecent, adminClockPingIso: initiallyRecent ? nowIso : lastPingIso };
-      }
-
-      if (prev.lastPingAt !== lastPingIso) {
-        // Timestamp CHANGED -> remote PC genuinely sent a fresh heartbeat RIGHT NOW (immune to clock skew!)
-        cloudPingTrackerRef.current.set(key, { lastPingAt: lastPingIso, receivedAtMs: nowMs, isInitial: false });
-        return { alive: true, adminClockPingIso: nowIso };
-      }
-
-      // Same timestamp as previously seen: alive only if last change arrived within 90s
-      const elapsedSinceSeen = nowMs - prev.receivedAtMs;
-      if (prev.isInitial) {
-        const lastMs = new Date(lastPingIso).getTime();
-        const ageMs = isNaN(lastMs) ? Infinity : nowMs - lastMs;
-        const stillRecent = ageMs >= -10 * 60_000 && ageMs <= 5 * 60_000 && elapsedSinceSeen <= 90_000;
-        return { alive: stillRecent, adminClockPingIso: stillRecent ? new Date(prev.receivedAtMs).toISOString() : lastPingIso };
-      }
-      const alive = elapsedSinceSeen <= 90_000;
-      return { alive, adminClockPingIso: alive ? new Date(prev.receivedAtMs).toISOString() : lastPingIso };
-    };
-
-    // 1. Live Employee Presence Sync
-    const unsubPresence = subscribeToFirebaseEmployees((cloudEmployees) => {
-      if (!cloudEmployees || cloudEmployees.length === 0) return;
-      setDb((prev) => {
-        if (!prev) return prev;
-        const updatedEmployees = prev.employees.map((localEmp) => {
-          const cloudMatch = cloudEmployees.find((c) => {
-            if (c.id === localEmp.id) return true;
-            if (c.employeeCode && localEmp.employeeCode && c.employeeCode === localEmp.employeeCode) return true;
-            if (c.email && localEmp.email && c.email.toLowerCase() === localEmp.email.toLowerCase()) return true;
-            if (c.username && localEmp.username && c.username.toLowerCase() === localEmp.username.toLowerCase()) return true;
-            return false;
-          });
-          if (cloudMatch?.lastSyncAt && !prev.workSessions.some(w => w.employeeId === localEmp.id && w.systemLogoutAt && w.date === businessDate(Date.now(),prev.organization)) && cloudMatch.lastSyncAt > (localEmp.lastSyncAt || '')) {
-            const { alive, adminClockPingIso } = checkPingAlive(
-              `emp_${localEmp.id}`,
-              businessDate(cloudMatch.lastSyncAt, db?.organization),
-              cloudMatch.lastSyncAt,
-              cloudMatch.currentStatus
-            );
-            return {
-              ...localEmp,
-              currentStatus: alive ? cloudMatch.currentStatus : 'Offline',
-              lastSyncAt: alive ? adminClockPingIso : (localEmp.lastSyncAt || cloudMatch.lastSyncAt),
-              lastActiveExe: alive ? (cloudMatch.lastActiveExe || localEmp.lastActiveExe) : localEmp.lastActiveExe,
-            };
-          }
-          return localEmp;
-        });
-        return { ...prev, employees: updatedEmployees };
-      });
-    });
-
-    // 2. Live Cloud Sessions Sync for Remote Staff (different LANs / other countries)
-    let unsubSessions = () => { };
     const compCode = db?.organization?.companyCode?.trim().toUpperCase();
-    if (compCode) {
-      unsubSessions = subscribeToCompanySessions(compCode, async (cloudSessions) => {
-        if (!cloudSessions || cloudSessions.length === 0) return;
-        const today = businessDate(Date.now(), db?.organization);
-        const now = new Date().toISOString();
+    if (!authToken || !compCode || !isFirebaseConfigured()) return;
+    let disposed = false;
+    const delivered = new Map<string, string>();
+    const pending = new Set<string>();
+    const unsubscribe = subscribeToCompanySessions(compCode, async cloudSessions => {
+      for (const cs of cloudSessions) {
+        if (disposed) return;
+        if (cs.companyCode !== compCode) continue;
+        const ended = cs.status === 'Offline' && cs.endedAt;
+        const age = Date.now() - Date.parse(cs.lastPingAt || '');
+        if (!ended && (cs.status === 'Offline' || !Number.isFinite(age) || age < -5000 || age > 90000)) continue;
+        const localEmp = cloudEmployee(employeesRef.current, cs);
+        if (!localEmp) continue;
 
-        for (const cs of cloudSessions) {
-          const targetDate = cs.date || (cs.sessionStartedAt && businessDate(cs.sessionStartedAt, db?.organization)) || today;
-          const pingKey = `sess_${cs.employeeCode || cs.email || cs.employeeId}`;
-          const { alive } = checkPingAlive(pingKey, targetDate, cs.lastPingAt, cs.status);
-
-          const effectiveStatus = alive ? cs.status : 'Offline';
-
-          // Identify local employee using LIVE ref (never stale closure)
-          const localEmp = employeesRef.current.find((e) => {
-            if (e.id === cs.employeeId) return true;
-            if (e.employeeCode && cs.employeeCode && e.employeeCode === cs.employeeCode) return true;
-            if (e.email && cs.email && e.email.toLowerCase() === cs.email.toLowerCase()) return true;
-            return false;
+        const key = cloudEventKey(cs);
+        const token = JSON.stringify([localEmp.id, key]);
+        if (delivered.get(localEmp.id) === key || pending.has(token)) continue;
+        pending.add(token);
+        try {
+          const result = await apiFetch(ended ? '/api/employee/lan-disconnect' : '/api/employee/lan-status', {
+            method: 'POST',
+            body: JSON.stringify({
+              employeeId: localEmp.id, status: cs.status, source: 'firebase',
+              reason: ended ? 'end-shift' : undefined, endedAt: cs.endedAt,
+              sessionStartedAt: cs.sessionStartedAt, lastPingAt: cs.lastPingAt,
+              activeSeconds: cs.activeSeconds, idleSeconds: cs.idleSeconds, breakSeconds: cs.breakSeconds,
+              durationSeconds: 0, hostname: cs.hostname, activeApplication: cs.activeApplication,
+              executableName: cs.executableName, windowTitle: cs.windowTitle,
+            }),
           });
-
-          if (!localEmp) continue;
-
-          // Let the server reconcile live events before updating attendance on screen.
-          const ended = cs.status === 'Offline' && cs.endedAt;
-          if (!alive && !ended) continue;
-          try {
-            await apiFetch(ended ? '/api/employee/lan-disconnect' : '/api/employee/lan-status', {
-              method: 'POST',
-              body: JSON.stringify({
-                employeeId: localEmp.id, status: effectiveStatus, source: 'firebase',
-                reason: ended ? 'end-shift' : undefined, endedAt: cs.endedAt,
-                sessionStartedAt: cs.sessionStartedAt, lastPingAt: cs.lastPingAt,
-                activeSeconds: cs.activeSeconds, idleSeconds: cs.idleSeconds, breakSeconds: cs.breakSeconds,
-                durationSeconds: 0, hostname: cs.hostname, activeApplication: cs.activeApplication,
-                executableName: cs.executableName, windowTitle: cs.windowTitle,
-              }),
-            });
-          } catch (err) {
-            console.warn('[Remote Session Sync Notice]', err);
-          }
+          if (!ended || result.confirmed || result.superseded) delivered.set(localEmp.id, key);
+        } catch (err) {
+          console.warn('[Remote Session Sync Notice]', err);
+        } finally {
+          pending.delete(token);
         }
-      });
-    }
-
+      }
+    });
     return () => {
-      unsubPresence();
-      unsubSessions();
+      disposed = true;
+      unsubscribe();
     };
-  }, [authToken, db?.organization?.companyCode]);
+  }, [authToken, db?.organization?.companyCode, db?.employees.length]);
 
   // Client-side 15s watchdog sweep: show disconnected devices without changing attendance
   useEffect(() => {
@@ -890,169 +818,21 @@ export default function App() {
     return () => clearInterval(timer);
   }, [authToken]);
 
-  // Load Historical Daily Records from Firebase Cloud (for previous days timesheets & attendance)
+  // Imported history is a reporting fallback, never part of the server backup.
   useEffect(() => {
-    const compCode = db?.organization?.companyCode?.trim().toUpperCase();
-    if (!authToken || !compCode || !isFirebaseConfigured()) return;
-
-    fetchCompanyDailyRecords(compCode).then((historicalRecords) => {
-      if (!historicalRecords || historicalRecords.length === 0) return;
-
-      setDb((prev) => {
-        if (!prev) return prev;
-        let updatedAttendance = [...prev.attendanceRecords];
-        let updatedWorkSessions = [...prev.workSessions];
-        let updatedTimesheets = [...(prev.timesheets || [])];
-
-        for (const cs of historicalRecords) {
-          const targetDate = cs.date || (cs.sessionStartedAt && businessDate(cs.sessionStartedAt, db?.organization));
-          if (!targetDate) continue;
-
-          const localEmp = prev.employees.find((e) => {
-            if (e.id === cs.employeeId) return true;
-            if (e.employeeCode && cs.employeeCode && e.employeeCode === cs.employeeCode) return true;
-            if (e.email && cs.email && e.email.toLowerCase() === cs.email.toLowerCase()) return true;
-            return false;
-          });
-          if (!localEmp) continue;
-
-          const idleSec = Math.max(0, Math.round(cs.idleSeconds || 0));
-          const activeSec = typeof cs.activeSeconds === 'number'
-            ? Math.max(0, Math.round(cs.activeSeconds))
-            : Math.max(0, Math.round((cs.totalElapsedSeconds || 0) - idleSec));
-          const totalSec = activeSec + idleSec;
-          const todayIso = businessDate(Date.now(), db?.organization);
-          const pingMs = cs.lastPingAt ? new Date(cs.lastPingAt).getTime() : 0;
-          const isHistAlive =
-            targetDate === todayIso &&
-            cs.status !== 'Offline' &&
-            pingMs > 0 &&
-            Date.now() - pingMs <= 90_000;
-          const histLogout = cs.status === 'Offline' && cs.endedAt ? cs.endedAt : null;
-          // Server records own the current day and all previously reconciled shifts.
-          if (targetDate === todayIso || prev.workSessions.some(w => w.employeeId === localEmp.id && w.date === targetDate)) continue;
-
-          // Ingest into Attendance
-          const attIndex = updatedAttendance.findIndex((a) => a.employeeId === localEmp.id && a.date === targetDate);
-          if (attIndex >= 0) {
-            const cur = updatedAttendance[attIndex];
-            const nextActive = Math.max(cur.activeSeconds, activeSec);
-            const nextIdle = Math.max(cur.idleSeconds, idleSec);
-            updatedAttendance[attIndex] = {
-              ...cur,
-              activeSeconds: nextActive,
-              idleSeconds: nextIdle,
-              totalTrackedSeconds: nextActive + nextIdle,
-              lastLogoutAt: isHistAlive ? null : (cur.lastLogoutAt || histLogout),
-            };
-          } else {
-            updatedAttendance.push({
-              id: `att_cloud_hist_${Date.now()}_${localEmp.id}_${targetDate}`,
-              employeeId: localEmp.id,
-              date: targetDate,
-              status: 'Present',
-              firstLoginAt: cs.sessionStartedAt || targetDate,
-              lastLogoutAt: histLogout,
-              totalTrackedSeconds: totalSec,
-              activeSeconds: activeSec,
-              idleSeconds: idleSec,
-              breakSeconds: 0,
-              lateMinutes: 0,
-              earlyLeaveMinutes: 0,
-              correctedByAdminId: null,
-              correctionNote: null,
-              isDemoRecord: false,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-
-          // Ingest into WorkSessions
-          const wsIndex = updatedWorkSessions.findIndex((w) => w.employeeId === localEmp.id && w.date === targetDate);
-          const histWsStatus: 'Active' | 'Idle' | 'On Break' | 'Completed' =
-            histLogout ? 'Completed' : cs.status === 'Offline' ? 'Active' : cs.status;
-          if (wsIndex >= 0) {
-            const cur = updatedWorkSessions[wsIndex];
-            updatedWorkSessions[wsIndex] = {
-              ...cur,
-              activeSeconds: Math.max(cur.activeSeconds, activeSec),
-              idleSeconds: Math.max(cur.idleSeconds, idleSec),
-              status: histWsStatus,
-              systemLogoutAt: isHistAlive ? null : (cur.systemLogoutAt || histLogout),
-            };
-          } else {
-            updatedWorkSessions.push({
-              id: `ws_cloud_hist_${Date.now()}_${localEmp.id}_${targetDate}`,
-              employeeId: localEmp.id,
-              deviceId: localEmp.assignedDeviceId || null,
-              date: targetDate,
-              systemLoginAt: cs.sessionStartedAt || targetDate,
-              systemLogoutAt: histLogout,
-              firstActivityAt: cs.sessionStartedAt || targetDate,
-              lastActivityAt: cs.lastPingAt || targetDate,
-              activeSeconds: activeSec,
-              idleSeconds: idleSec,
-              breakSeconds: 0,
-              offlineSeconds: 0,
-              keyboardEventsCount: 0,
-              mouseEventsCount: 0,
-              status: histWsStatus,
-              isDemoRecord: false,
-            });
-          }
-
-          // Ingest into Timesheets
-          const tsIndex = updatedTimesheets.findIndex((t) => t.employeeId === localEmp.id && t.date === targetDate);
-          if (tsIndex >= 0) {
-            const cur = updatedTimesheets[tsIndex];
-            const nextActive = Math.max(cur.activeSeconds, activeSec);
-            const nextIdle = Math.max(cur.idleSeconds, idleSec);
-            if (cur.calculationStatus !== 'Corrected') updatedTimesheets[tsIndex] = {
-              ...cur,
-              activeSeconds: nextActive,
-              idleSeconds: nextIdle,
-              totalTrackedSeconds: nextActive + nextIdle,
-              systemLogoutAt: isHistAlive ? null : (cur.systemLogoutAt || histLogout),
-              calculationStatus: histLogout ? 'Finalized' : 'In Progress',
-            };
-          } else {
-            updatedTimesheets.push({
-              id: `ts_cloud_hist_${Date.now()}_${localEmp.id}_${targetDate}`,
-              employeeId: localEmp.id,
-              date: targetDate,
-              systemLoginAt: cs.sessionStartedAt || targetDate,
-              systemLogoutAt: histLogout,
-              firstActivityAt: cs.sessionStartedAt || targetDate,
-              lastActivityAt: cs.lastPingAt || targetDate,
-              totalTrackedSeconds: totalSec,
-              activeSeconds: activeSec,
-              idleSeconds: idleSec,
-              breakSeconds: 0,
-              offlineSeconds: 0,
-              sessionCount: 1,
-              attendanceStatus: 'Present',
-              calculationStatus: histLogout ? 'Finalized' : 'In Progress',
-              correctedByAdminId: null,
-              correctionReason: null,
-              isDemoRecord: false,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        }
-
-        return {
-          ...prev,
-          attendanceRecords: updatedAttendance,
-          workSessions: updatedWorkSessions,
-          timesheets: updatedTimesheets,
-        };
-      });
-    }).catch((err) => {
-      console.warn('[Historical Cloud Ingest Error]', err);
+    const code = db?.organization?.companyCode?.trim().toUpperCase();
+    setCloudHistory([]);
+    if (!authToken || !code || !isFirebaseConfigured()) return;
+    let disposed = false;
+    fetchCompanyDailyRecords(code).then(records => {
+      if (!disposed) setCloudHistory(records);
     });
+    return () => { disposed = true; };
   }, [authToken, db?.organization?.companyCode]);
 
   const handleManualCloudSync = async () => {
-    if (!db) return;
+    if (!db || syncing.current) return;
+    syncing.current = true;
     setCloudSyncStatus('syncing');
     try {
       await syncDatabaseToFirebase(db);
@@ -1061,6 +841,8 @@ export default function App() {
     } catch (err) {
       setCloudSyncStatus('error');
       throw err;
+    } finally {
+      syncing.current = false;
     }
   };
 

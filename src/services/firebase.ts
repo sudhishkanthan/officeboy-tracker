@@ -1,3 +1,4 @@
+import { reconcileCloudSession } from '../utils/cloud-session';
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import {
   getFirestore,
@@ -5,6 +6,7 @@ import {
   collection,
   doc,
   setDoc,
+  runTransaction,
   getDoc,
   getDocs,
   onSnapshot,
@@ -848,6 +850,7 @@ export async function findCompanyByAdminEmail(email: string): Promise<CompanyClo
  * 8. Live Cloud Session Streaming for Remote Workers across DIFFERENT LANs
  */
 export interface CloudSessionPayload {
+  lanSignIn?: boolean;
   companyCode: string;
   employeeId: string;
   employeeCode?: string;
@@ -879,7 +882,7 @@ export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload
   const empCode = (payload.employeeCode || '').trim();
   const docKey = `${code}_${cleanEmail || empCode || payload.employeeId}`.replace(/[\/\\#\$\?]/g, '_');
 
-  if (!docKey) return false;
+  if (!code || !payload.employeeId || !docKey) return false;
 
   const now = new Date().toISOString();
   const today = payload.date || now.slice(0, 10);
@@ -893,37 +896,20 @@ export async function syncEmployeeSessionToFirebase(payload: CloudSessionPayload
   };
 
   try {
-    // 1. Write live session to company_sessions collection
-    await setDoc(doc(fb.db, 'company_sessions', docKey), sessionDoc, { merge: true });
-
-    // 2. Also write historical daily record so previous days are NEVER overwritten or lost
     const dailyKey = `${code}_${empCode || cleanEmail || payload.employeeId}_${today}`.replace(/[\/\\#\$\?]/g, '_');
-    await setDoc(doc(fb.db, 'company_daily_records', dailyKey), sessionDoc, { merge: true });
-
-    // 3. Also update live employee roster record
-    const rosterKey = empCode || cleanEmail || payload.employeeId;
-    if (rosterKey) {
-      await setDoc(
-        doc(fb.db, 'employees', rosterKey),
-        {
-          id: rosterKey,
-          organizationId: code,
-          companyCode: code,
-          name: payload.name || 'Remote Employee',
-          email: cleanEmail,
-          employeeCode: empCode,
-          currentStatus: payload.status,
-          lastSyncAt: now,
-          lastActiveExe: payload.activeApplication,
-          lastActiveWindowTitle: payload.windowTitle || '',
-          totalTrackedSeconds: payload.totalElapsedSeconds,
-          hostname: payload.hostname || payload.deviceName || '',
-          updatedAt: now,
-        },
-        { merge: true }
-      );
-    }
-    return true;
+    const live = doc(fb.db, 'company_sessions', docKey);
+    const daily = doc(fb.db, 'company_daily_records', dailyKey);
+    return await runTransaction(fb.db, async transaction => {
+      const [current, history] = await Promise.all([transaction.get(live), transaction.get(daily)]);
+      const merged = reconcileCloudSession(sessionDoc, current.data() as CloudSessionPayload | undefined,
+        history.data() as CloudSessionPayload | undefined);
+      if (!merged) return false;
+      // Optional Electron fields may be undefined, which Firestore rejects.
+      const data = Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined));
+      transaction.set(live, data);
+      transaction.set(daily, data);
+      return true;
+    });
   } catch (err) {
     console.warn('[Firebase Cloud Session Sync Notice]', err);
     return false;

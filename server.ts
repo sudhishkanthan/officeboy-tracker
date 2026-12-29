@@ -2034,6 +2034,8 @@ async function startServer() {
       ws.status = 'Active';
     }
 
+    ws.lastLanReceivedAt = now;
+
     // Ensure timesheet exists for today
     let ts = store.db.timesheets.find((t) => t.employeeId === emp.id && t.date === today);
     if (!ts) {
@@ -2197,7 +2199,11 @@ async function startServer() {
       res.status(409).json({ code: 'SESSION_REPLACED', error: 'This session is no longer current. Sign in again.' });
       return;
     }
-    const stale = !Number.isFinite(pingMs) || pingMs > nowMs + 5000 || nowMs - pingMs > timeoutMs ||
+    // Prefer recent LAN samples using server time, even when the employee clock differs.
+    const lanFresh = nowMs - Date.parse(existing?.lastLanReceivedAt || '') < timeoutMs;
+    const stale = (cloud && (lanFresh || !Number.isFinite(loginMs) || loginMs > pingMs ||
+      status === 'Offline' || (existing?.connectionStartedAt && !connection && loginMs <= Date.parse(existing.connectionStartedAt)))) ||
+      !Number.isFinite(pingMs) || pingMs > nowMs + 5000 || nowMs - pingMs > timeoutMs ||
       (cloud && pingMs <= Date.parse(emp.lastSyncAt || '')) ||
       (!cloud && Number.isFinite(incoming) && incoming <= Date.parse(existing?.lastClientPingAt || '')) ||
       (existing?.connectionStartedAt && loginMs < Date.parse(existing.connectionStartedAt)) ||
@@ -2334,6 +2340,13 @@ async function startServer() {
         ws.firstActivityAt = effectiveLoginAt;
       }
     }
+    if (!cloud) ws.lastLanReceivedAt = now;
+    if (cloud && !connection && existing && Number.isFinite(loginMs)) {
+      // A newer remote sign-in takes over only after the LAN lease expires.
+      ws.connectionStartedAt = new Date(loginMs).toISOString();
+      delete ws.lastClientPingAt;
+      delete ws.lanInput;
+    }
     const prevWsActive = ws.activeSeconds;
     if (!cloud && Number.isFinite(incoming)) ws.lastClientPingAt = new Date(incoming).toISOString();
     if (hasClientActive) ws.activeSeconds = Math.max(ws.activeSeconds, Math.round(clientActiveSeconds!));
@@ -2345,7 +2358,7 @@ async function startServer() {
     // Delta actually gained on activeSeconds this heartbeat (used to keep Productive/Neutral/Unproductive in sync for BOTH LAN & Firebase!)
     // A reconnect can contain hours of work. Attribute only the current sample to the foreground app.
     const snapshot = !cloud && req.body.lanInput;
-    const activeAppDeltaSec = Math.min(snapshot ? Math.min(5, durSec) : 60, Math.max(0, ws.activeSeconds - prevWsActive));
+    const activeAppDeltaSec = Math.min(cloud ? 12 : snapshot ? Math.min(5, durSec) : 60, Math.max(0, ws.activeSeconds - prevWsActive));
     if (snapshot) {
       reconcileInput(ws, snapshot);
     } else {

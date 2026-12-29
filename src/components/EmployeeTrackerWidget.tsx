@@ -28,7 +28,6 @@ import type { Employee, EmployeeActivityStatus } from '../types';
 import { getInitials } from '../utils/formatters';
 import { EmployeeDayReportCard } from './EmployeeDayReportCard';
 import {
-  updateFirebaseEmployeePresence,
   syncEmployeeSessionToFirebase,
   subscribeToFirebaseMonitoringRequest,
   uploadFirebaseScreenFrame,
@@ -65,7 +64,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   const [machineHostname, setMachineHostname] = useState<string>(session.hostname || '');
   const [status, setStatus] = useState<EmployeeActivityStatus>('Active');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [serverOnline, setServerOnline] = useState(true);
+  const [serverOnline, setServerOnline] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>('Just now');
   const [endingShift, setEndingShift] = useState(false);
   const [isScreenMonitored, setIsScreenMonitored] = useState(false);
@@ -251,10 +250,6 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
         productionActive: false,
       });
 
-      updateFirebaseEmployeePresence(session.id, 'Active', {
-        activeApplication: 'Desktop Workplace',
-        lanIp: session.serverUrl,
-      }).catch(() => { });
     }
 
     if (window.electronAPI?.onTrayAction) {
@@ -548,7 +543,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
           const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
           if (compCode && !endingRef.current) {
-            syncEmployeeSessionToFirebase({ date: day,
+            syncEmployeeSessionToFirebase({ date: day, lanSignIn: !session.serverUrl.includes('firebase'),
               companyCode: compCode,
               employeeId: session.id,
               employeeCode: session.employeeCode,
@@ -565,19 +560,18 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
               windowTitle: currentWinTitle,
               productivityClassification: isCurrentProductive ? 'PRODUCTIVE' : 'NEUTRAL',
               hostname: machineHostname,
-            }).catch(() => { });
+            }).then(accepted => {
+              if (disposed || endingRef.current || local || lastFirebaseSyncRef.current !== nowMs) return;
+              setServerOnline(accepted);
+              if (accepted) setLastSyncTime(new Date().toLocaleTimeString());
+            });
+
           }
 
-          updateFirebaseEmployeePresence(session.id, reportStatus, {
-            activeApplication: currentActiveApp,
-            activeWindowTitle: currentWinTitle,
-            productivityClassification: isCurrentProductive ? 'PRODUCTIVE' : 'NEUTRAL',
-            lanIp: session.serverUrl,
-            hostname: machineHostname,
-          }).catch(() => { });
         }
 
-        if (localSynced || session.serverUrl.includes('firebase')) {
+        if (!local) return;
+        if (localSynced) {
           setServerOnline(true);
           const now = new Date();
           setLastSyncTime(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -613,7 +607,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
     const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
     if (compCode) {
-      syncEmployeeSessionToFirebase({ date: day,
+      syncEmployeeSessionToFirebase({ date: day, lanSignIn: !session.serverUrl.includes('firebase'),
         companyCode: compCode,
         employeeId: session.id,
         employeeCode: session.employeeCode,
@@ -624,15 +618,12 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
         totalElapsedSeconds: elapsedSecondsRef.current,
         activeSeconds: activeSecondsRef.current,
         idleSeconds: idleSecondsRef.current,
+        breakSeconds: breakSecondsRef.current,
         activeApplication: nextStatus === 'On Break' ? 'On Break' : 'Desktop Workplace',
         hostname: machineHostname,
       }).catch(() => { });
     }
 
-    updateFirebaseEmployeePresence(session.id, nextStatus, {
-      activeApplication: nextStatus === 'On Break' ? 'On Break' : 'Desktop Workplace',
-      hostname: machineHostname,
-    }).catch(() => { });
     try {
       const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
       if (targetUrl && !targetUrl.toLowerCase().includes('firebase')) {
@@ -669,7 +660,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
     const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
     const local = targetUrl && !targetUrl.toLowerCase().includes('firebase');
     const end = { employeeId: session.id, reason: 'end-shift', sessionStartedAt: session.sessionStartedAt, endedAt, ...finalCounters };
-    const sendCloudEnd = () => syncEmployeeSessionToFirebase({ date: day,
+    const sendCloudEnd = () => syncEmployeeSessionToFirebase({ date: day, lanSignIn: !session.serverUrl.includes('firebase'),
       ...end, companyCode: compCode, employeeCode: session.employeeCode, email: session.email,
       name: session.name, status: 'Offline', totalElapsedSeconds: elapsedSecondsRef.current,
       activeApplication: 'Shift Ended', hostname: machineHostname,
