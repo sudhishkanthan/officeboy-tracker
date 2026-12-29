@@ -285,11 +285,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-[1440px] mx-auto">
+    <div className="@container space-y-5 max-w-[1440px] mx-auto">
       {/* ROW 1: 8-Col Royal Navy Hero Banner + 4-Col Team Presence Tracker Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 @min-[1100px]:grid-cols-12 gap-5 items-stretch">
         {/* Left 8-Col Royal Navy Hero Banner */}
-        <div className="lg:col-span-8 rounded-2xl bg-gradient-to-r from-[#0F3466] via-[#15437E] to-[#1B4D8E] p-7 text-white shadow-sm relative overflow-hidden flex flex-col justify-between min-h-[215px]">
+        <div className="@min-[1100px]:col-span-8 rounded-2xl bg-gradient-to-r from-[#0F3466] via-[#15437E] to-[#1B4D8E] p-7 text-white shadow-sm relative overflow-hidden flex flex-col justify-between min-h-[215px]">
           {/* Subtle Modern Concentric Ambient Circles Decoration */}
           <div className="pointer-events-none select-none absolute -right-12 -bottom-16 w-80 h-80 rounded-full bg-[#2563EB]/20 blur-3xl" />
           <div className="pointer-events-none select-none absolute right-4 bottom-2 opacity-25">
@@ -352,7 +352,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Right 4-Col Team Presence Tracker Card */}
-        <div className="lg:col-span-4 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between min-h-[215px]">
+        <div className="@min-[1100px]:col-span-4 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between min-h-[215px]">
           <div className="space-y-1">
             <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#15437E] dark:text-blue-400">
               TEAM PRESENCE TRACKER
@@ -388,7 +388,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-[10px] font-bold tracking-wider uppercase text-slate-400">
+            <span className="text-[11px] font-bold tracking-wider uppercase text-slate-400">
               LIVE UPDATES ACTIVE
             </span>
             <span className="w-2.5 h-2.5 rounded-full bg-[#FACC15] shadow-xs" />
@@ -397,15 +397,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* ROW 2: Two Top-Accent Metric Cards (3 Cols Each) + Right Telemetry & Audit Hub (6 Cols) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 @min-[720px]:grid-cols-2 @min-[1100px]:grid-cols-12 gap-5 items-stretch">
         {/* Card 1: Enrolled Windows Endpoints / Active Sessions (Navy Top Accent) */}
-        <div className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#15437E] shadow-xs flex flex-col justify-between min-h-[190px]">
+        <div className="@min-[1100px]:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#15437E] shadow-xs flex flex-col justify-between min-h-[190px]">
           <div className="flex items-center justify-end">
             <Network className="w-5 h-5 text-[#15437E] dark:text-blue-400" />
           </div>
 
           <div className="my-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-400">
               ENROLLED COMPUTERS
             </div>
             <div className="text-4xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-1">
@@ -413,47 +413,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-400">
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
             <span>{onlineDevicesCount} CONNECTED &amp; SYNCING</span>
           </div>
         </div>
 
         {/* Card 2: Staff Present Fraction (Bright Blue Top Accent) - Clickable to Timesheets */}
-        <div
+        <button type="button"
           onClick={() => {
             if (onNavigateToTimesheets) onNavigateToTimesheets();
             else onNavigateToAttendance();
           }}
-          className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#2563EB] shadow-xs flex flex-col justify-between min-h-[190px] cursor-pointer hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 transition-all group"
+          className="@min-[1100px]:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#2563EB] shadow-xs flex flex-col justify-between min-h-[190px] cursor-pointer hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 transition-colors group text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           title="Click to view daily Staff Timesheets & Presence"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-400 group-hover:bg-[#2563EB] group-hover:text-white transition-colors">
+          <span className="flex items-center justify-between">
+            <span className="text-[11px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-400 group-hover:bg-[#2563EB] group-hover:text-white transition-colors">
               View Timesheets →
             </span>
             <Users className="w-5 h-5 text-[#2563EB] dark:text-blue-400 group-hover:scale-110 transition-transform" />
-          </div>
+          </span>
 
-          <div className="my-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-[#2563EB] transition-colors">
+          <span className="my-2">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-400 group-hover:text-[#2563EB] transition-colors">
               STAFF PRESENT
-            </div>
-            <div className="text-4xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-1">
+            </span>
+            <span className="block text-4xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-1">
               {presentTodayCount}/{totalEmployeesCount}
-            </div>
-          </div>
+            </span>
+          </span>
 
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+          <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-400">
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
-            <span>TODAY&apos;S ATTENDANCE · CLICK FOR TIMESHEETS</span>
-          </div>
-        </div>
+            <span>Today&apos;s attendance</span>
+          </span>
+        </button>
 
-        {/* Card 3: Right 6-Col Telemetry & Audit Hub (Matches Reference Tabbed Hub Card) */}
-        <div className="md:col-span-2 lg:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between min-h-[190px]">
+        {/* Telemetry and audit history */}
+
+        <div className="@min-[720px]:col-span-2 @min-[1100px]:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-col justify-between min-h-[190px]">
           {/* Top Tabs + Date Range Selector Pill */}
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div className="flex flex-wrap gap-x-2 gap-y-4 items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
             <div className="flex items-center gap-5">
               <button
                 type="button"
@@ -480,7 +481,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <select
               value={datePreset}
               onChange={(e) => setDatePreset(e.target.value as DateRangePreset)}
-              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-extrabold text-[#15437E] dark:text-blue-300 uppercase cursor-pointer"
+              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-extrabold text-[#15437E] dark:text-blue-300 uppercase cursor-pointer"
             >
               <option value="today">DAILY HUB · TODAY</option>
               <option value="yesterday">YESTERDAY</option>
@@ -494,22 +495,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {/* Thumbnail Badge matching the reference layout */}
               <div className="w-20 h-20 rounded-xl bg-gradient-to-br from-[#0F3466] to-[#1E5297] text-white flex flex-col items-center justify-center p-2 shrink-0 relative overflow-hidden">
                 <Clock className="w-6 h-6 text-[#FACC15] mb-1" />
-                <span className="text-[9px] font-extrabold uppercase tracking-wider bg-[#15437E] px-1.5 py-0.5 rounded text-blue-100">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider bg-[#15437E] px-1.5 py-0.5 rounded text-blue-100">
                   LIVE KPI
                 </span>
               </div>
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-[#15437E] dark:text-blue-300 text-[10px] font-extrabold uppercase tracking-wider">
+                  <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-[#15437E] dark:text-blue-300 text-[11px] font-extrabold uppercase tracking-wider">
                     {currentSlide.tag}
                   </span>
-                  <span className="text-[11px] font-mono text-slate-400">{currentSlide.date}</span>
+                  <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">{currentSlide.date}</span>
                 </div>
-                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-snug break-words">
                   {currentSlide.title}
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   {currentSlide.summary}
                 </p>
               </div>
@@ -527,7 +528,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </span>
                     <span className="text-slate-600 dark:text-slate-300">{log.details}</span>
                   </div>
-                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                  <span className="text-[11px] font-mono text-slate-400 shrink-0">
                     {formatTimeShort(log.timestamp, db?.organization.timezone)}
                   </span>
                 </div>
@@ -535,13 +536,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 text-[11px] font-mono text-slate-400">
+          <div className="flex items-center justify-end gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400">
             <button
               type="button"
               onClick={() =>
                 setHubIndex((prev) => (prev - 1 + telemetrySlides.length) % telemetrySlides.length)
               }
-              className="p-0.5 hover:text-slate-700 cursor-pointer"
+              aria-label="Previous dashboard summary"
+              className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -551,7 +553,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => setHubIndex((prev) => (prev + 1) % telemetrySlides.length)}
-              className="p-0.5 hover:text-slate-700 cursor-pointer"
+              aria-label="Next dashboard summary"
+              className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -560,14 +563,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* ROW 3: Two Side-by-Side Analytics Chart Cards (Exact Match to Reference Row 3) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 @min-[1100px]:grid-cols-12 gap-5">
         {/* Left 6-Col Chart Card: Workforce Activity Status Breakdown */}
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="@min-[1100px]:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
               WORKFORCE STATUS BREAKDOWN
             </h3>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-400">
               MONITORED STAFF
             </span>
           </div>
@@ -603,7 +606,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {/* Right 6-Col Chart Card: Productivity & Active Hours Flow with BAR | LINE | AREA Switcher */}
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="@min-[1100px]:col-span-6 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
               ACTIVE VS. IDLE WORKFLOW HOURS
@@ -615,7 +618,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   key={mode}
                   type="button"
                   onClick={() => setFlowChartType(mode)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${flowChartType === mode
+                  className={`px-2.5 py-1 rounded text-[11px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${flowChartType === mode
                     ? 'bg-white dark:bg-slate-900 text-[#15437E] dark:text-white shadow-2xs'
                     : 'text-slate-500 hover:text-slate-800'
                     }`}
@@ -761,7 +764,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                   <th className="py-3 px-3">Employee</th>
                   <th className="py-3 px-3">Device / Hostname</th>
                   <th className="py-3 px-3">Current Status</th>
@@ -803,7 +806,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 <Award className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                            <div className="text-[11px] font-mono text-slate-400">
+                            <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                               {row.emp.employeeCode} · {row.emp.designation}
                             </div>
                           </div>

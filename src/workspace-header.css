@@ -1,0 +1,40 @@
+/* Measure the space left by the collapsible sidebar, independent of window width. */
+.workspace-header {
+  container: workspace / inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-inline: 24px;
+}
+.workspace-header > .header-tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  white-space: nowrap;
+}
+.workspace-header .header-search {
+  flex: 1 1 28rem;
+  min-width: 0;
+  max-width: 28rem;
+}
+.workspace-header .header-search input { min-width: 0; }
+.workspace-header .header-search:focus-within {
+  outline: 2px solid #3976ca;
+  outline-offset: 2px;
+}
+.workspace-header .header-name, .workspace-header .header-code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 9rem;
+}
+.workspace-header .header-code { max-width: 7rem; }
+@container workspace (max-width: 1100px) {
+  .workspace-header > .header-tools { gap: 6px; }
+  .workspace-header .header-name { max-width: 7rem; }
+  .workspace-header .header-cloud-label { display: none; }
+}
+@container workspace (max-width: 930px) {
+  .workspace-header .header-profile-label, .workspace-header .header-lan-label { display: none; }
+}

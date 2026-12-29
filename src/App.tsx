@@ -2,6 +2,7 @@ import type { CloudSessionPayload } from './services/firebase';
 import { withCloudHistory, cloudEmployee, cloudEventKey } from './utils/cloud-session';
 import { reportingData } from './utils/time-accounting';
 import { businessDate } from './utils/business-time';
+import './workspace-header.css';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { io } from 'socket.io-client';
 import {
@@ -1431,24 +1432,24 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveNav(item.id)}
-                  title={item.fullLabel}
+                  title={item.fullLabel} aria-current={isActive ? 'page' : undefined}
                   className={`w-full rounded-xl transition-colors cursor-pointer ${sidebarExpanded
                       ? 'flex items-center gap-3 px-3 py-2.5 text-left'
-                      : 'flex flex-col items-center justify-center py-2.5 px-1 text-center gap-1'
+                      : 'flex flex-col items-center justify-center py-2 px-1 text-center gap-1'
                     } ${isActive
                       ? 'bg-white/10 text-white'
-                      : 'text-[#93B4DC] hover:text-white hover:bg-white/5'
+                      : 'text-[#BCD4F2] hover:text-white hover:bg-white/5'
                     }`}
                 >
                   <div
-                    className={`p-1.5 rounded-lg ${isActive ? 'bg-[#FACC15] text-[#0F294A]' : 'text-[#93B4DC]'
+                    className={`p-1.5 rounded-lg ${isActive ? 'bg-[#FACC15] text-[#0F294A]' : 'text-[#BCD4F2]'
                       }`}
                   >
                     <Icon className="w-4 h-4" />
                   </div>
                   <span
-                    className={`${sidebarExpanded ? 'text-xs' : 'text-[10px]'
-                      } font-bold tracking-tight leading-tight truncate max-w-full ${isActive ? 'text-white' : 'text-[#93B4DC]'
+                    className={`${sidebarExpanded ? 'text-xs' : 'text-[11px]'
+                      } font-bold tracking-tight leading-tight truncate max-w-full ${isActive ? 'text-white' : 'text-[#BCD4F2]'
                       }`}
                   >
                     {sidebarExpanded ? item.fullLabel : item.shortLabel}
@@ -1460,7 +1461,7 @@ export default function App() {
         </div>
 
         {/* Bottom Version Footer */}
-        <div className="py-3 px-2 border-t border-white/10 flex items-center justify-center gap-1.5 text-[10px] font-mono text-[#93B4DC]">
+        <div className="py-3 px-2 border-t border-white/10 flex items-center justify-center gap-1.5 text-[10px] font-mono text-[#BCD4F2]">
           <Cloud className="w-3.5 h-3.5" />
           <span>v1.0.1</span>
         </div>
@@ -1469,15 +1470,12 @@ export default function App() {
       {/* Main Workspace Container */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Top Bar (Exact Match to Reference Header: Workspace Dropdown + LIVE Pill + Refresh | Centered Search Pill | Calendar + Bell + Admin Profile + Window Icons) */}
-        <header className="h-16 bg-[#EEF2F7] dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800 px-6 flex items-center justify-between gap-4 shrink-0 sticky top-0 z-30 app-region-drag select-none">
+        <header className="workspace-header h-16 bg-[#EEF2F7] dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800 shrink-0 sticky top-0 z-30 app-region-drag select-none">
           {/* Left Group */}
-          <div className="flex items-center gap-3 app-region-no-drag">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#15803D] text-[10px] font-extrabold uppercase tracking-wider">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${socketConnected ? 'bg-[#16A34A]' : 'bg-amber-500'
-                  }`}
-              />
-              LIVE
+          <div className="header-tools app-region-no-drag">
+            <span role="status" className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold tracking-wide ${socketConnected ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-900'}`}>
+              <span className="w-1.5 h-1.5 rounded-full bg-current" />
+              {socketConnected ? 'LIVE' : 'OFFLINE'}
             </span>
 
             {/* Simplified LAN Connection, Company Code & Host IP Combined Icon */}
@@ -1485,13 +1483,13 @@ export default function App() {
               type="button"
               onClick={() => setShowConnectionModal(true)}
               title="LAN Connection Hub: Company Code, Host IP & Connected Workstations"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-[#15437E] dark:text-[#FACC15] text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors cursor-pointer shadow-2xs group"
+              className="inline-flex h-8 items-center gap-1.5 px-2.5 rounded-full bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 text-[#15437E] dark:text-[#FACC15] text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors cursor-pointer shadow-2xs group"
             >
               <Radio className="w-3.5 h-3.5 text-[#15437E] dark:text-[#FACC15] group-hover:scale-110 transition-transform" />
-              <span className="hidden sm:inline text-[10px] uppercase tracking-wider font-extrabold text-slate-600 dark:text-slate-300">
+              <span className="header-lan-label text-[11px] uppercase tracking-wide font-extrabold text-slate-600 dark:text-slate-300">
                 LAN
               </span>
-              <span className="font-mono text-xs font-black tracking-tight text-[#0F294A] dark:text-amber-300">
+              <span title={connectedCompany?.companyCode || db?.organization?.companyCode} className="header-code font-mono text-xs font-black tracking-tight text-[#0F294A] dark:text-amber-300">
                 {connectedCompany?.companyCode || db?.organization?.companyCode || 'FGLW-8942'}
               </span>
             </button>
@@ -1501,11 +1499,11 @@ export default function App() {
               type="button"
               onClick={() => setShowFirebaseModal(true)}
               title={`Firebase Cloud Sync: ${cloudSyncStatus.toUpperCase()} (Click to open Cloud settings)`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/50 transition cursor-pointer shadow-2xs"
+              className="inline-flex h-8 items-center gap-1.5 px-2.5 rounded-full bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/50 transition cursor-pointer shadow-2xs"
             >
               <Cloud className={`w-3.5 h-3.5 ${cloudSyncStatus === 'syncing' ? 'animate-bounce text-blue-500' : cloudSyncStatus === 'synced' ? 'text-emerald-500' : 'text-blue-600'}`} />
-              <span className="text-[10px] uppercase font-bold tracking-wider hidden sm:inline">
-                {cloudSyncStatus === 'syncing' ? 'Syncing Cloud...' : cloudSyncStatus === 'synced' ? 'Cloud Synced' : 'Cloud Sync'}
+              <span className="header-cloud-label text-[11px] uppercase font-bold tracking-wide">
+                {cloudSyncStatus === 'syncing' ? 'Syncing…' : cloudSyncStatus === 'synced' ? 'Cloud Synced' : 'Cloud Sync'}
               </span>
             </button>
 
@@ -1520,19 +1518,20 @@ export default function App() {
           </div>
 
           {/* Center Search Bar */}
-          <div className="hidden md:flex items-center bg-white dark:bg-slate-800 rounded-full px-4 py-2 w-full max-w-md border border-slate-200/70 dark:border-slate-700 shadow-2xs app-region-no-drag">
+          <div className="header-search flex items-center bg-white dark:bg-slate-800 rounded-full px-4 py-2 border border-slate-200/70 dark:border-slate-700 shadow-2xs app-region-no-drag">
             <Search className="w-3.5 h-3.5 text-slate-400 mr-2.5 shrink-0" />
             <input
               type="text"
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="Search employees, computers, applications..."
-              className="w-full bg-transparent text-xs text-slate-800 dark:text-white placeholder:text-slate-400 focus:outline-none"
+              aria-label="Search employees, computers and applications"
+              placeholder="Search employees, computers, apps…"
+              className="w-full bg-transparent text-xs text-slate-800 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
             />
           </div>
 
           {/* Right Group */}
-          <div className="flex items-center gap-3 app-region-no-drag">
+          <div className="header-tools app-region-no-drag">
             {/* Day Performance Report Card Trigger (Temporarily Blocked per User Request) */}
             {/* <button
               type="button"
@@ -1579,11 +1578,11 @@ export default function App() {
 
             {/* Admin Profile Pill */}
             <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200 dark:border-slate-800">
-              <div className="text-right hidden sm:block">
-                <div className="text-xs font-extrabold text-slate-900 dark:text-white leading-tight">
+              <div className="header-profile-label text-right">
+                <div title={currentAdmin?.name} className="header-name text-xs font-extrabold text-slate-900 dark:text-white leading-tight">
                   {currentAdmin?.name || 'System Administrator'}
                 </div>
-                <div className="text-[9px] font-extrabold uppercase tracking-wider text-[#16A34A] flex items-center justify-end gap-1">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-green-700 dark:text-green-400 flex items-center justify-end gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
                   ADMIN
                 </div>
