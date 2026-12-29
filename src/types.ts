@@ -24,6 +24,7 @@ export type TimelineEventType =
   | 'BREAK_ENDED'
   | 'APP_SWITCHED'
   | 'APP_INTERVAL_ENDED'
+  | 'KEYBOARD_MOUSE_ACTIVITY'
   | 'SCREEN_MONITOR_STARTED'
   | 'SCREEN_MONITOR_ENDED'
   | 'AGENT_DISCONNECTED'
@@ -49,6 +50,15 @@ export interface Organization {
   csvDelimiter: string;
   csvPreventFormulaInjection: boolean;
   sessionTimeoutMinutes: number;
+  companyCode?: string; // e.g., "SWOR-6156"
+  previousCompanyCodes?: string[]; // Previous or alias codes, e.g. ["FGLW-8942"]
+  adminName?: string; // e.g., "Sudhish Kanthan"
+  adminEmail?: string; // e.g., "sudhish@gmail.com"
+  hostSecurityCode?: string; // Host administration security PIN
+  isHostConfigured?: boolean;
+  licenseKey?: string; // Product license key (e.g. NPS-OBT-8942-7741-9258-ENT)
+  licenseTier?: string; // e.g., "ENTERPRISE", "CORPORATE", "PROFESSIONAL", "ULTIMATE"
+  licensedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -62,7 +72,9 @@ export interface AdminUser {
   role: AdminRole;
   isActive: boolean;
   lastLoginAt: string | null;
+  pin?: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Department {
@@ -91,6 +103,11 @@ export interface Employee {
   employeeCode: string;
   name: string;
   email: string;
+  username?: string;
+  password?: string;
+  pin?: string | null;
+  isArchived?: boolean;
+  archivedAt?: string | null;
   departmentId: string;
   teamId: string | null;
   designation: string;
@@ -99,9 +116,42 @@ export interface Employee {
   assignedDeviceId: string | null;
   avatarColor: string;
   isDemoRecord: boolean;
+  lanIp?: string | null;
+  lanConnectedAt?: string | null;
+  lastActiveExe?: string | null;
+  lastActiveWindowTitle?: string | null;
   lastSyncAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DiscoveredHost {
+  companyCode: string;
+  previousCompanyCodes?: string[];
+  companyName: string;
+  adminName?: string;
+  lanIp: string;
+  port: number;
+  lanUrl: string;
+  hostIp?: string;
+}
+
+export interface LanConnectionInfo {
+  lanIp: string;
+  port: number;
+  lanUrl: string;
+  hostName: string;
+  allInterfaces: { ip: string; iface: string }[];
+  connectedLanEmployees: {
+    employeeId: string;
+    employeeName: string;
+    employeeCode: string;
+    departmentName: string;
+    lanIp: string;
+    connectedAt: string;
+    currentStatus: EmployeeActivityStatus;
+    lastPingAt: string;
+  }[];
 }
 
 export interface Device {

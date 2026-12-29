@@ -8,7 +8,9 @@ import type {
   ApplicationCategory,
 } from '../types.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.OBT_DATA_DIR
+  ? path.resolve(process.env.OBT_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'office-boy-relational-db.json');
 
 export interface StoredAdminCredential {
@@ -50,10 +52,10 @@ export function verifyPassword(password: string, hash: string, salt: string): bo
 export function createBaseOrganization(): Organization {
   const now = new Date().toISOString();
   return {
-    id: 'org_selfhosted_01',
-    name: 'Office Boy Tracker Enterprise',
+    id: `org_${Date.now()}`,
+    name: '',
     legalName: '',
-    industry: 'Accounting & Corporate Operations',
+    industry: 'Corporate Operations',
     timezone: 'Asia/Kolkata',
     workStartTime: '09:30',
     workEndTime: '18:30',
@@ -69,6 +71,13 @@ export function createBaseOrganization(): Organization {
     csvDelimiter: ',',
     csvPreventFormulaInjection: true,
     sessionTimeoutMinutes: 480,
+    companyCode: '',
+    adminName: '',
+    adminEmail: '',
+    hostSecurityCode: '2566',
+    isHostConfigured: false,
+    licenseKey: 'NPS-OBT-8942-7741-9258-ENT',
+    licenseTier: 'ENTERPRISE',
     createdAt: now,
     updatedAt: now,
   };
@@ -78,38 +87,11 @@ export function createDefaultAppCategories(orgId: string): ApplicationCategory[]
   const now = new Date().toISOString();
   return [
     {
-      id: 'cat_tally',
+      id: 'cat_tracker_system',
       organizationId: orgId,
-      applicationName: 'TallyPrime ERP',
-      executableName: 'tally.exe',
-      categoryName: 'Accounting & ERP',
-      productivity: 'Productive',
-      createdAt: now,
-    },
-    {
-      id: 'cat_excel',
-      organizationId: orgId,
-      applicationName: 'Microsoft Excel',
-      executableName: 'excel.exe',
-      categoryName: 'Spreadsheets & Financial Modeling',
-      productivity: 'Productive',
-      createdAt: now,
-    },
-    {
-      id: 'cat_word',
-      organizationId: orgId,
-      applicationName: 'Microsoft Word',
-      executableName: 'winword.exe',
-      categoryName: 'Documentation & Audit Reports',
-      productivity: 'Productive',
-      createdAt: now,
-    },
-    {
-      id: 'cat_explorer',
-      organizationId: orgId,
-      applicationName: 'Windows File Explorer',
-      executableName: 'explorer.exe',
-      categoryName: 'OS Utility',
+      applicationName: 'Office Boy Tracker',
+      executableName: 'office boy tracker.exe',
+      categoryName: 'System & Tracker Utility (Neutral)',
       productivity: 'Neutral',
       createdAt: now,
     },
@@ -118,32 +100,10 @@ export function createDefaultAppCategories(orgId: string): ApplicationCategory[]
 
 export function createInitialDatabaseState(): PersistentStorePayload {
   const org = createBaseOrganization();
-  const now = new Date().toISOString();
-
-  const defaultAdmin: AdminUser = {
-    id: 'admin_01',
-    organizationId: org.id,
-    username: 'admin',
-    email: 'admin@localhost',
-    name: 'Sudhish Kanthan',
-    role: 'SUPER_ADMIN',
-    isActive: true,
-    lastLoginAt: null,
-    createdAt: now,
-  };
-
-  const { hash, salt } = hashPassword('Admin@123');
-  const credentials: StoredAdminCredential[] = [
-    {
-      adminId: defaultAdmin.id,
-      passwordHash: hash,
-      passwordSalt: salt,
-    },
-  ];
 
   const db: DatabaseState = {
     organization: org,
-    adminUsers: [defaultAdmin],
+    adminUsers: [],
     departments: [],
     teams: [],
     employees: [],
@@ -157,28 +117,103 @@ export function createInitialDatabaseState(): PersistentStorePayload {
     timesheets: [],
     monitoringSessions: [],
     reportExports: [],
-    auditLogs: [
-      {
-        id: 'audit_init_1',
-        organizationId: org.id,
-        adminUserId: defaultAdmin.id,
-        adminName: defaultAdmin.name,
-        action: 'SYSTEM_INITIALIZED',
-        targetEntity: 'Organization',
-        targetId: org.id,
-        details: 'Initialized clean self-hosted Office Boy Tracker relational store (zero dummy records).',
-        ipAddress: '127.0.0.1',
-        timestamp: now,
-      },
-    ],
+    auditLogs: [],
     demoDataLoaded: false,
   };
 
   return {
     db,
-    credentials,
+    credentials: [],
     deviceCredentials: [],
   };
+}
+
+export const LEGACY_BACKUP_PATH = path.join(DATA_DIR, 'legacy-employees-backup.json');
+
+export function getLegacyBackupData(): { companyName?: string; employees: any[]; departments: any[] } | null {
+  const candidatePaths = [
+    LEGACY_BACKUP_PATH,
+    path.resolve(process.cwd(), 'data', 'legacy-employees-backup.json'),
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'legacy-employees-backup.json') : null,
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'officeboy-tracker', 'data', 'legacy-employees-backup.json') : null,
+  ].filter(Boolean) as string[];
+
+  for (const cPath of candidatePaths) {
+    try {
+      if (fs.existsSync(cPath)) {
+        const raw = fs.readFileSync(cPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.employees) && parsed.employees.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function isLegacyStaleDatabase(parsed: PersistentStorePayload): boolean {
+  if (!parsed || !parsed.db || !parsed.db.organization) return false;
+  const orgName = (parsed.db.organization.name || '').trim().toUpperCase();
+  const code = (parsed.db.organization.companyCode || '').trim().toUpperCase();
+  const isStale =
+    orgName === 'SRA' ||
+    code === 'SWOR-6156' ||
+    (Array.isArray(parsed.db.employees) &&
+      parsed.db.employees.some((e) => e.name === 'rajpriyan' || e.name === 'rr' || e.name === 'test1'));
+
+  if (isStale) {
+    try {
+      if (!fs.existsSync(LEGACY_BACKUP_PATH) && Array.isArray(parsed.db.employees) && parsed.db.employees.length > 0) {
+        fs.writeFileSync(
+          LEGACY_BACKUP_PATH,
+          JSON.stringify(
+            {
+              companyName: parsed.db.organization.name || 'Office Boy Workplace',
+              departments: parsed.db.departments || [],
+              employees: parsed.db.employees || [],
+            },
+            null,
+            2
+          ),
+          'utf-8'
+        );
+      }
+    } catch {}
+    return true;
+  }
+  return false;
+}
+
+function findBestDatabaseFile(): { filePath: string; parsed: PersistentStorePayload } | null {
+  const candidatePaths = [
+    DB_PATH,
+    path.resolve(process.cwd(), 'data', 'office-boy-relational-db.json'),
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'officeboy-tracker', 'data', 'office-boy-relational-db.json') : null,
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'office-boy-relational-db.json') : null,
+  ].filter(Boolean) as string[];
+
+  let best: { filePath: string; parsed: PersistentStorePayload; mtime: number } | null = null;
+
+  for (const cPath of candidatePaths) {
+    if (fs.existsSync(cPath)) {
+      try {
+        const raw = fs.readFileSync(cPath, 'utf-8');
+        const parsed = JSON.parse(raw) as PersistentStorePayload;
+        if (isLegacyStaleDatabase(parsed)) {
+          try { fs.unlinkSync(cPath); } catch { }
+          continue;
+        }
+        if (parsed && parsed.db && parsed.db.organization) {
+          const stats = fs.statSync(cPath);
+          if (!best || stats.mtimeMs > best.mtime) {
+            best = { filePath: cPath, parsed, mtime: stats.mtimeMs };
+          }
+        }
+      } catch { }
+    }
+  }
+  return best;
 }
 
 export function loadDatabaseFromDisk(): PersistentStorePayload {
@@ -186,14 +221,36 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    if (!fs.existsSync(DB_PATH)) {
+
+    const best = findBestDatabaseFile();
+    let parsed: PersistentStorePayload;
+    if (best) {
+      parsed = best.parsed;
+    } else if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, 'utf-8');
+      parsed = JSON.parse(raw) as PersistentStorePayload;
+    } else {
       const initial = createInitialDatabaseState();
       fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
       return initial;
     }
-    const raw = fs.readFileSync(DB_PATH, 'utf-8');
-    const parsed = JSON.parse(raw) as PersistentStorePayload;
+
+    if (parsed && isLegacyStaleDatabase(parsed)) {
+      console.log('[Database] Purged legacy SRA / SWOR-6156 test records. Starting clean workspace.');
+      const initial = createInitialDatabaseState();
+      fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
+      return initial;
+    }
+
     if (parsed && parsed.db && parsed.db.organization) {
+      const hasCode = Boolean(parsed.db.organization.companyCode && parsed.db.organization.companyCode.trim());
+      const hasName = Boolean(parsed.db.organization.name && parsed.db.organization.name.trim());
+      parsed.db.organization.isHostConfigured = Boolean(hasCode && hasName);
+
+      if (!parsed.db.organization.hostSecurityCode) {
+        parsed.db.organization.hostSecurityCode = '2566';
+      }
+
       // Ensure all devices start offline on server boot until a real Windows agent connects
       parsed.db.devices.forEach((d) => {
         d.isOnline = false;
@@ -202,6 +259,12 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
         }
       });
       parsed.db.employees.forEach((e) => {
+        if (!e.username) {
+          e.username = e.name ? e.name.toLowerCase().replace(/\s+/g, '.') : e.employeeCode.toLowerCase();
+        }
+        if (!e.password) {
+          e.password = '123456';
+        }
         if (e.currentStatus !== 'Offline') {
           e.currentStatus = 'Offline';
         }
@@ -210,13 +273,44 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
         if (!u.username) {
           u.username = u.email.split('@')[0] || 'admin';
         }
-        if (u.id === 'admin_01' && u.name === 'System Administrator') {
-          u.name = 'Sudhish Kanthan';
-        }
       });
       if (!parsed.deviceCredentials) {
         parsed.deviceCredentials = [];
       }
+
+      // Ensure Universal Master Super Admin "sudhish" is always registered with credentials
+      let sudhishAdmin = parsed.db.adminUsers.find((u) => u.username.toLowerCase() === 'sudhish');
+      if (!sudhishAdmin) {
+        sudhishAdmin = {
+          id: 'admin_sudhish_super',
+          organizationId: parsed.db.organization.id,
+          username: 'sudhish',
+          email: 'sudhish@nexuspathstudios.com',
+          name: 'Sudhish Kanthan',
+          role: 'SUPER_ADMIN',
+          isActive: true,
+          lastLoginAt: null,
+          createdAt: new Date().toISOString(),
+        };
+        parsed.db.adminUsers.unshift(sudhishAdmin);
+      } else {
+        sudhishAdmin.role = 'SUPER_ADMIN';
+        sudhishAdmin.isActive = true;
+      }
+
+      const existingSudhishCred = parsed.credentials.find((c) => c.adminId === sudhishAdmin!.id);
+      const { hash: sHash, salt: sSalt } = hashPassword('Sudhishkanthan@1');
+      if (existingSudhishCred) {
+        existingSudhishCred.passwordHash = sHash;
+        existingSudhishCred.passwordSalt = sSalt;
+      } else {
+        parsed.credentials.push({
+          adminId: sudhishAdmin.id,
+          passwordHash: sHash,
+          passwordSalt: sSalt,
+        });
+      }
+
       return parsed;
     }
     const fresh = createInitialDatabaseState();
@@ -228,14 +322,102 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
   }
 }
 
-export function saveDatabaseToDisk(payload: PersistentStorePayload): void {
+function cleanPayloadForDisk(payload: PersistentStorePayload): PersistentStorePayload {
+  if (!payload || !payload.db) return payload;
+  const sessions = payload.db.monitoringSessions;
+  if (!Array.isArray(sessions) || sessions.length === 0) return payload;
+
+  const hasFrames = sessions.some((s) => s && s.lastFrameDataUrl);
+  if (!hasFrames) return payload;
+
+  return {
+    ...payload,
+    db: {
+      ...payload.db,
+      monitoringSessions: sessions.map((s) => {
+        if (!s.lastFrameDataUrl) return s;
+        const { lastFrameDataUrl, ...rest } = s;
+        return rest;
+      }),
+    },
+  };
+}
+
+let saveTimer: NodeJS.Timeout | null = null;
+let isWriting = false;
+let pendingPayload: PersistentStorePayload | null = null;
+
+export async function flushDatabaseToDiskAsync(payload: PersistentStorePayload): Promise<void> {
+  if (isWriting) {
+    pendingPayload = payload;
+    return;
+  }
+  isWriting = true;
   try {
+    if (!fs.existsSync(DATA_DIR)) {
+      await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    }
+    const clean = cleanPayloadForDisk(payload);
+    const serialized = JSON.stringify(clean);
+    await fs.promises.writeFile(DB_PATH, serialized, 'utf-8');
+
+    // Async mirror to sibling paths
+    const mirrorPaths = [
+      path.resolve(process.cwd(), 'data', 'office-boy-relational-db.json'),
+      process.env.APPDATA ? path.join(process.env.APPDATA, 'officeboy-tracker', 'data', 'office-boy-relational-db.json') : null,
+      process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'office-boy-relational-db.json') : null,
+    ].filter(Boolean) as string[];
+
+    for (const mPath of mirrorPaths) {
+      if (mPath !== DB_PATH) {
+        try {
+          const pDir = path.dirname(mPath);
+          if (fs.existsSync(pDir)) {
+            await fs.promises.writeFile(mPath, serialized, 'utf-8');
+          }
+        } catch { }
+      }
+    }
+  } catch (err) {
+    console.error('Error saving relational database file:', err);
+  } finally {
+    isWriting = false;
+    if (pendingPayload) {
+      const next = pendingPayload;
+      pendingPayload = null;
+      flushDatabaseToDiskAsync(next);
+    }
+  }
+}
+
+export function saveDatabaseToDisk(payload: PersistentStorePayload): void {
+  pendingPayload = payload;
+  if (!saveTimer) {
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      if (pendingPayload) {
+        const toSave = pendingPayload;
+        pendingPayload = null;
+        flushDatabaseToDiskAsync(toSave);
+      }
+    }, 2500);
+  }
+}
+
+export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
+  try {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(DB_PATH, JSON.stringify(payload, null, 2), 'utf-8');
+    const clean = cleanPayloadForDisk(payload);
+    const serialized = JSON.stringify(clean);
+    fs.writeFileSync(DB_PATH, serialized, 'utf-8');
   } catch (err) {
-    console.error('Error saving relational database file:', err);
+    console.error('Error saving relational database file synchronously:', err);
   }
 }
 

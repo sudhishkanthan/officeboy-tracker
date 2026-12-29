@@ -5,18 +5,32 @@ import {
   Filter,
   ShieldCheck,
   Table,
+  CalendarCheck,
+  BarChart3,
+  FileSpreadsheet,
 } from 'lucide-react';
-import type { DatabaseState } from '../types';
+import type { DatabaseState, AttendanceStatus } from '../types';
 import {
   formatDurationHMS,
   formatHoursDecimal,
   formatTimeShort,
   exportSafeCsv,
 } from '../utils/formatters';
+import { exportMultiSheetExcel } from '../utils/excelExport';
+import { AttendanceView } from './AttendanceView';
 
 interface ReportsAnalyticsViewProps {
   db: DatabaseState;
   onLogReportExport: (reportType: string, filterSummary: string, rowCount: number) => Promise<void>;
+  onCorrectAttendance?: (
+    attendanceId: string,
+    payload: {
+      status: AttendanceStatus;
+      lateMinutes: number;
+      earlyLeaveMinutes: number;
+      correctionNote: string;
+    }
+  ) => Promise<void>;
 }
 
 type ReportTypeKey =
@@ -40,12 +54,12 @@ const REPORT_TYPES: { id: ReportTypeKey; title: string; description: string }[] 
   {
     id: 'weekly_attendance',
     title: '2. Weekly Attendance Report',
-    description: '7-day rolling attendance compliance across departments and teams.',
+    description: 'Weekly aspect ledger: Consolidated working days, total weekly active hours, and punctuality by week.',
   },
   {
     id: 'monthly_attendance',
     title: '3. Monthly Attendance Report',
-    description: '30-day attendance ledger for payroll and statutory sign-off.',
+    description: 'Monthly aspect ledger: Complete monthly working days, total monthly active hours, and payroll compliance.',
   },
   {
     id: 'employee_productivity',
@@ -84,10 +98,37 @@ const REPORT_TYPES: { id: ReportTypeKey; title: string; description: string }[] 
   },
 ];
 
+function getWeekRangeLabel(dateStr: string): string {
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  const day = d.getDay();
+  const diffToMonday = d.getDate() - day + (day === 0 ? -6 : 1);
+  const monday = new Date(d);
+  monday.setDate(diffToMonday);
+  const sunday = new Date(monday);
+  sunday.setDate(monday.getDate() + 6);
+
+  const startOfYear = new Date(monday.getFullYear(), 0, 1);
+  const pastDaysOfYear = (monday.getTime() - startOfYear.getTime()) / 86400000;
+  const weekNum = Math.ceil((pastDaysOfYear + startOfYear.getDay() + 1) / 7);
+
+  const monStr = monday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const sunStr = sunday.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return `Week ${weekNum} (${monStr} – ${sunStr})`;
+}
+
+function getMonthLabel(dateStr: string): string {
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+
 export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   db,
   onLogReportExport,
+  onCorrectAttendance,
 }) => {
+  const [reportsTab, setReportsTab] = useState<'roster' | 'analytics'>('roster');
   const todayStr = new Date().toISOString().slice(0, 10);
   const monthAgoStr = useMemo(() => {
     const d = new Date();
@@ -129,10 +170,148 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
       };
     };
 
+    // Requirement 4: Weekly Attendance Report (Total aspect view of Week, not daily rows)
+    if (selectedReport === 'weekly_attendance') {
+      const weekGroups = new Map<
+        string,
+        {
+          empId: string;
+          weekPeriod: string;
+          records: typeof db.attendanceRecords;
+        }
+      >();
+
+      const filtered = db.attendanceRecords.filter((r) => {
+        if (!matchingEmployeeIds.has(r.employeeId)) return false;
+        if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+        const diff = (new Date(todayStr).getTime() - new Date(r.date).getTime()) / (1000 * 3600 * 24);
+        return diff >= 0 && diff <= 35; // Last 5 weeks
+      });
+
+      filtered.forEach((r) => {
+        const week = getWeekRangeLabel(r.date);
+        const key = `${r.employeeId}_${week}`;
+        const existing = weekGroups.get(key);
+        if (existing) {
+          existing.records.push(r);
+        } else {
+          weekGroups.set(key, {
+            empId: r.employeeId,
+            weekPeriod: week,
+            records: [r],
+          });
+        }
+      });
+
+      return Array.from(weekGroups.values()).map((grp) => {
+        const meta = getEmpMeta(grp.empId);
+        const presentDays = grp.records.filter(
+          (r) => r.status === 'Present' || r.status === 'Late Arrival' || r.status === 'Early Departure'
+        ).length;
+        const absentDays = grp.records.filter((r) => r.status === 'Absent').length;
+        const halfDays = grp.records.filter((r) => r.status === 'Half Day').length;
+        const leaveDays = grp.records.filter((r) => r.status === 'Leave').length;
+        const totalActive = grp.records.reduce((acc, r) => acc + (r.activeSeconds || 0), 0);
+        const totalIdle = grp.records.reduce((acc, r) => acc + (r.idleSeconds || 0), 0);
+        const totalTracked = grp.records.reduce((acc, r) => acc + (r.totalTrackedSeconds || 0), 0);
+        const lateCount = grp.records.filter((r) => r.lateMinutes > 0 || r.status === 'Late Arrival').length;
+        const avgDailyActive = presentDays > 0 ? Math.round(totalActive / presentDays) : 0;
+
+        return {
+          WeekPeriod: grp.weekPeriod,
+          EmployeeCode: meta.code,
+          EmployeeName: meta.name,
+          Department: meta.dept,
+          Team: meta.team,
+          DaysPresent: presentDays,
+          DaysAbsent: absentDays,
+          HalfDays: halfDays,
+          LeaveDays: leaveDays,
+          WeeklyActiveDuration: formatDurationHMS(totalActive),
+          WeeklyIdleDuration: formatDurationHMS(totalIdle),
+          TotalTrackedHours: formatHoursDecimal(totalTracked),
+          DailyAvgActiveHours: formatHoursDecimal(avgDailyActive),
+          LateArrivals: lateCount,
+          WeeklyAttendanceRate: `${Math.round(
+            (presentDays / Math.max(1, presentDays + absentDays)) * 100
+          )}%`,
+        };
+      });
+    }
+
+    // Requirement 4: Monthly Attendance Report (Total aspect view of Month, not daily rows)
+    if (selectedReport === 'monthly_attendance') {
+      const monthGroups = new Map<
+        string,
+        {
+          empId: string;
+          monthPeriod: string;
+          records: typeof db.attendanceRecords;
+        }
+      >();
+
+      const filtered = db.attendanceRecords.filter((r) => {
+        if (!matchingEmployeeIds.has(r.employeeId)) return false;
+        if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+        const diff = (new Date(todayStr).getTime() - new Date(r.date).getTime()) / (1000 * 3600 * 24);
+        return diff >= 0 && diff <= 90; // Last 3 months
+      });
+
+      filtered.forEach((r) => {
+        const month = getMonthLabel(r.date);
+        const key = `${r.employeeId}_${month}`;
+        const existing = monthGroups.get(key);
+        if (existing) {
+          existing.records.push(r);
+        } else {
+          monthGroups.set(key, {
+            empId: r.employeeId,
+            monthPeriod: month,
+            records: [r],
+          });
+        }
+      });
+
+      return Array.from(monthGroups.values()).map((grp) => {
+        const meta = getEmpMeta(grp.empId);
+        const presentDays = grp.records.filter(
+          (r) => r.status === 'Present' || r.status === 'Late Arrival' || r.status === 'Early Departure'
+        ).length;
+        const absentDays = grp.records.filter((r) => r.status === 'Absent').length;
+        const halfDays = grp.records.filter((r) => r.status === 'Half Day').length;
+        const leaveDays = grp.records.filter((r) => r.status === 'Leave').length;
+        const totalActive = grp.records.reduce((acc, r) => acc + (r.activeSeconds || 0), 0);
+        const totalIdle = grp.records.reduce((acc, r) => acc + (r.idleSeconds || 0), 0);
+        const totalTracked = grp.records.reduce((acc, r) => acc + (r.totalTrackedSeconds || 0), 0);
+        const lateCount = grp.records.filter((r) => r.lateMinutes > 0 || r.status === 'Late Arrival').length;
+        const earlyCount = grp.records.filter((r) => r.earlyLeaveMinutes > 0 || r.status === 'Early Departure').length;
+        const avgDailyActive = presentDays > 0 ? Math.round(totalActive / presentDays) : 0;
+
+        return {
+          MonthPeriod: grp.monthPeriod,
+          EmployeeCode: meta.code,
+          EmployeeName: meta.name,
+          Department: meta.dept,
+          Team: meta.team,
+          DaysPresent: presentDays,
+          DaysAbsent: absentDays,
+          HalfDays: halfDays,
+          LeaveDays: leaveDays,
+          MonthlyActiveDuration: formatDurationHMS(totalActive),
+          MonthlyIdleDuration: formatDurationHMS(totalIdle),
+          TotalTrackedHours: formatHoursDecimal(totalTracked),
+          DailyAvgActiveHours: formatHoursDecimal(avgDailyActive),
+          TotalLateArrivals: lateCount,
+          TotalEarlyExits: earlyCount,
+          MonthlyAttendanceRate: `${Math.round(
+            (presentDays / Math.max(1, presentDays + absentDays)) * 100
+          )}%`,
+        };
+      });
+    }
+
     if (
       selectedReport === 'daily_attendance' ||
-      selectedReport === 'weekly_attendance' ||
-      selectedReport === 'monthly_attendance' ||
       selectedReport === 'custom_range'
     ) {
       return db.attendanceRecords
@@ -140,16 +319,6 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           if (!matchingEmployeeIds.has(r.employeeId)) return false;
           if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
           if (selectedReport === 'daily_attendance') return r.date === todayStr;
-          if (selectedReport === 'weekly_attendance') {
-            const diff =
-              (new Date(todayStr).getTime() - new Date(r.date).getTime()) / (1000 * 3600 * 24);
-            return diff >= 0 && diff <= 7;
-          }
-          if (selectedReport === 'monthly_attendance') {
-            const diff =
-              (new Date(todayStr).getTime() - new Date(r.date).getTime()) / (1000 * 3600 * 24);
-            return diff >= 0 && diff <= 31;
-          }
           return r.date >= startDate && r.date <= endDate;
         })
         .map((r) => {
@@ -324,6 +493,12 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
   const handleExport = async () => {
     if (reportRows.length === 0) return;
+    if (selectedReport === 'weekly_attendance' || selectedReport === 'monthly_attendance') {
+      // CSV format cannot have multiple sheets/tabs. Automatically route to multi-sheet Excel workbook
+      // so each employee has their own dedicated sheet tab!
+      await handleExportExcel();
+      return;
+    }
     exportSafeCsv(
       `obt-${selectedReport}-${todayStr}.csv`,
       reportRows,
@@ -337,12 +512,204 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
     );
   };
 
+  const handleExportExcel = async () => {
+    if (reportRows.length === 0) return;
+
+    if (selectedReport === 'weekly_attendance' || selectedReport === 'monthly_attendance') {
+      // 1. Sheet 1: All Employees Summary (consolidated weekly/monthly overview)
+      const sheets = [
+        {
+          name: 'All Employees Summary',
+          rows: reportRows,
+        },
+      ];
+
+      // 2. Sheets 2..N: Dedicated sheet allocated for each particular employee
+      const targetEmployees = db.employees.filter((emp) => matchingEmployeeIds.has(emp.id));
+
+      targetEmployees.forEach((emp) => {
+        const empRecords = db.attendanceRecords
+          .filter((r) => r.employeeId === emp.id)
+          .filter((r) => {
+            if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+            const diff = (new Date(todayStr).getTime() - new Date(r.date).getTime()) / (1000 * 3600 * 24);
+            return selectedReport === 'weekly_attendance' ? diff >= 0 && diff <= 35 : diff >= 0 && diff <= 90;
+          })
+          .sort((a, b) => a.date.localeCompare(b.date));
+
+        if (empRecords.length > 0) {
+          const detailRows = empRecords.map((r) => {
+            const dateObj = new Date(r.date);
+            const dayName = isNaN(dateObj.getTime())
+              ? '—'
+              : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
+            const periodLabel =
+              selectedReport === 'weekly_attendance'
+                ? getWeekRangeLabel(r.date)
+                : getMonthLabel(r.date);
+
+            return {
+              Date: r.date,
+              Day: dayName,
+              Period: periodLabel,
+              EmployeeName: emp.name,
+              EmployeeCode: emp.employeeCode,
+              AttendanceStatus: String(r.status),
+              ShiftPunchIn: r.firstLoginAt ? formatTimeShort(r.firstLoginAt) : '—',
+              ShiftPunchOut: r.lastLogoutAt ? formatTimeShort(r.lastLogoutAt) : '—',
+              ActiveDuration: formatDurationHMS(r.activeSeconds || 0),
+              IdleDuration: formatDurationHMS(r.idleSeconds || 0),
+              BreakDuration: formatDurationHMS(r.breakSeconds || 0),
+              TotalTrackedHours: formatHoursDecimal(r.totalTrackedSeconds || 0),
+              Punctuality: r.lateMinutes > 0 ? `Late Arrival (${r.lateMinutes}m)` : 'On Time',
+              Compliance: r.firstLoginAt && r.lastLogoutAt ? 'Full Shift Logged' : 'Incomplete Shift',
+            };
+          });
+
+          // Summary row for this particular employee
+          const presentDays = empRecords.filter(
+            (r) => r.status === 'Present' || r.status === 'Late Arrival' || r.status === 'Early Departure'
+          ).length;
+          const absentDays = empRecords.filter((r) => r.status === 'Absent').length;
+          const halfDays = empRecords.filter((r) => r.status === 'Half Day').length;
+          const leaveDays = empRecords.filter((r) => r.status === 'Leave').length;
+          const totalActive = empRecords.reduce((acc, r) => acc + (r.activeSeconds || 0), 0);
+          const totalIdle = empRecords.reduce((acc, r) => acc + (r.idleSeconds || 0), 0);
+          const totalBreak = empRecords.reduce((acc, r) => acc + (r.breakSeconds || 0), 0);
+          const totalTracked = empRecords.reduce((acc, r) => acc + (r.totalTrackedSeconds || 0), 0);
+          const lateCount = empRecords.filter((r) => r.lateMinutes > 0 || r.status === 'Late Arrival').length;
+          const avgDailyActive = presentDays > 0 ? Math.round(totalActive / presentDays) : 0;
+          const attendanceRate = `${Math.round(
+            (presentDays / Math.max(1, presentDays + absentDays)) * 100
+          )}%`;
+
+          detailRows.push({
+            Date: 'TOTAL / SUMMARY',
+            Day: '—',
+            Period: selectedReport === 'weekly_attendance' ? 'Weekly Consolidated' : 'Monthly Consolidated',
+            EmployeeName: emp.name,
+            EmployeeCode: emp.employeeCode,
+            AttendanceStatus: `${presentDays} Present, ${absentDays} Absent, ${halfDays} HalfDay, ${leaveDays} Leave`,
+            ShiftPunchIn: '—',
+            ShiftPunchOut: '—',
+            ActiveDuration: formatDurationHMS(totalActive),
+            IdleDuration: formatDurationHMS(totalIdle),
+            BreakDuration: formatDurationHMS(totalBreak),
+            TotalTrackedHours: formatHoursDecimal(totalTracked),
+            Punctuality: `${lateCount} Late Arrivals (Avg Active: ${formatHoursDecimal(avgDailyActive)}h/day)`,
+            Compliance: `Attendance Rate: ${attendanceRate}`,
+          });
+
+          sheets.push({
+            name: `${emp.name} (${emp.employeeCode})`,
+            rows: detailRows,
+          });
+        } else {
+          // Employee with no records in period still gets their dedicated sheet
+          sheets.push({
+            name: `${emp.name} (${emp.employeeCode})`,
+            rows: [
+              {
+                Date: '—',
+                Day: '—',
+                Period: selectedReport === 'weekly_attendance' ? 'Weekly Consolidated' : 'Monthly Consolidated',
+                EmployeeName: emp.name,
+                EmployeeCode: emp.employeeCode,
+                AttendanceStatus: 'No Attendance Recorded',
+                ShiftPunchIn: '—',
+                ShiftPunchOut: '—',
+                ActiveDuration: '00:00:00',
+                IdleDuration: '00:00:00',
+                BreakDuration: '00:00:00',
+                TotalTrackedHours: '0.00',
+                Punctuality: 'No Records',
+                Compliance: 'No Records',
+              },
+            ],
+          });
+        }
+      });
+
+      exportMultiSheetExcel(`obt-${selectedReport}-${todayStr}.xlsx`, sheets);
+    } else {
+      exportMultiSheetExcel(`obt-${selectedReport}-${todayStr}.xlsx`, [
+        {
+          name: currentReportMeta.title.slice(0, 31),
+          rows: reportRows,
+        },
+      ]);
+    }
+
+    await onLogReportExport(
+      `${currentReportMeta.title} (Multi-Sheet Excel Workbook)`,
+      `Dept=${deptFilter}, Team=${teamFilter}, Emp=${empFilter}, Range=${startDate}..${endDate}`,
+      reportRows.length
+    );
+  };
+
   const columns = reportRows.length > 0 ? Object.keys(reportRows[0]) : [];
 
   return (
-    <div className="space-y-5">
-      {/* Report Type Selector Grid */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+    <div className="space-y-6">
+      {/* Top Sub-Navigation Tabs: Shift Roster & Attendance vs Analytical Reports */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#15437E]/10 text-[#15437E] dark:text-blue-300 flex items-center justify-center font-bold">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <span>Reports & Shift Roster Center</span>
+            </h1>
+            <p className="text-xs text-slate-500">
+              Manage employee shift rosters & daily attendance, or generate comprehensive enterprise CSV audit exports.
+            </p>
+          </div>
+        </div>
+
+        {/* Sub-View Tabs */}
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 select-none gap-1">
+          <button
+            type="button"
+            onClick={() => setReportsTab('roster')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              reportsTab === 'roster'
+                ? 'bg-white dark:bg-slate-900 text-[#15437E] dark:text-blue-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <CalendarCheck className="w-4 h-4 text-[#15437E] dark:text-blue-400" />
+            <span>Shift Roster & Attendance</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReportsTab('analytics')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              reportsTab === 'analytics'
+                ? 'bg-white dark:bg-slate-900 text-[#15437E] dark:text-blue-400 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <FileText className="w-4 h-4 text-emerald-600" />
+            <span>Analytical Reports & Exports</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-View 1: Shift Roster & Attendance View */}
+      {reportsTab === 'roster' && (
+        <AttendanceView
+          db={db}
+          onCorrectAttendance={onCorrectAttendance || (async () => {})}
+        />
+      )}
+
+      {/* Sub-View 2: Analytical Reports Generator & CSV Exporter */}
+      {reportsTab === 'analytics' && (
+        <div className="space-y-5">
+          {/* Report Type Selector Grid */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -457,15 +824,37 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExport}
-          disabled={reportRows.length === 0}
-          className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-2 disabled:opacity-40 cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          Export {reportRows.length} Filtered Rows (CSV)
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={reportRows.length === 0}
+            title="Export Multi-Sheet Excel Workbook with a dedicated sheet allocated per employee"
+            className="px-4 py-2 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#0F294A] text-xs font-black flex items-center gap-2 shadow-xs disabled:opacity-40 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#0F294A]" />
+            <span>
+              {selectedReport === 'weekly_attendance' || selectedReport === 'monthly_attendance'
+                ? 'Export Employee-Wise Sheets (.xlsx)'
+                : 'Export Multi-Sheet Excel (.xlsx)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={reportRows.length === 0}
+            title={
+              selectedReport === 'weekly_attendance' || selectedReport === 'monthly_attendance'
+                ? 'Exports multi-sheet workbook with dedicated sheet per employee'
+                : 'Export current preview table to CSV'
+            }
+            className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+        </div>
       </div>
 
       {/* Live Preview Table of Filtered Report */}
@@ -511,5 +900,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
         )}
       </div>
     </div>
+  )}
+</div>
   );
 };

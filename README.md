@@ -50,9 +50,23 @@ pg_restore -h 127.0.0.1 -U postgres -d office_boy_tracker --clean office_boy_tra
 
 ## 3. Running Locally
 
+### Option A: Desktop Application (Electron)
 ```bash
-npm install
-cp .env.example .env
-npx prisma validate
-npm run dev
+# Launch as native Windows desktop app (auto-starts backend & loads window)
+npm run electron
+
+# Or build production bundle first then launch:
+npm run electron:prod
 ```
+
+### Option B: Web Browser Dashboard
+```bash
+# Start backend server + Vite SPA dev server
+npm run dev
+# Open http://localhost:3000 in your browser
+```
+
+### Default Credentials
+- **Username**: `admin`
+- **Password**: `Admin@123`
+

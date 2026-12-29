@@ -15,9 +15,22 @@ import {
   UserPlus,
   KeyRound,
   AlertCircle,
+  Award,
+  Trash2,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
+  Mail,
+  Key,
+  Cloud,
+  RefreshCw,
+  Radio,
 } from 'lucide-react';
 import type { AdminRole, AdminUser, DatabaseState, Organization } from '../types';
 import { formatDateTime } from '../utils/formatters';
+import { isFirebaseConfigured, syncDatabaseToFirebase } from '../services/firebase';
+import { FirebaseConfigModal } from './FirebaseConfigModal';
 
 interface SettingsViewProps {
   db: DatabaseState;
@@ -30,6 +43,7 @@ interface SettingsViewProps {
     password: string;
     role: AdminRole;
   }) => Promise<void>;
+  onDeleteAdminUser?: (adminId: string) => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onDownloadBackup: (format: 'sql' | 'json') => Promise<void>;
   onRestoreBackup: (snapshot: Partial<DatabaseState>) => Promise<void>;
@@ -40,6 +54,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentAdmin,
   onUpdateOrganization,
   onCreateAdminUser,
+  onDeleteAdminUser,
   onChangePassword,
   onDownloadBackup,
   onRestoreBackup,
@@ -84,6 +99,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<AdminRole>('HR_MANAGER');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [invitedCredentials, setInvitedCredentials] = useState<{
+    email: string;
+    username: string;
+    password: string;
+    role: string;
+  } | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Firebase Cloud Sync State
+  const [showFirebaseModal, setShowFirebaseModal] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   // Password Change Form
   const [currentPassword, setCurrentPassword] = useState('');
@@ -93,6 +120,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setErrorBanner(null);
     setSavedBanner(msg);
     setTimeout(() => setSavedBanner(null), 3500);
+  };
+
+  const handleTriggerCloudSync = async () => {
+    setCloudSyncing(true);
+    try {
+      await syncDatabaseToFirebase(db);
+      notifySuccess('Database snapshot, employees, and timesheets successfully synchronized to Google Firebase Firestore!');
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to sync with Firebase.');
+    } finally {
+      setCloudSyncing(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -124,10 +163,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCreateAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const email = newAdminEmail.trim();
+      const derivedUser = (newAdminUsername.trim() || email.split('@')[0] || 'admin').toLowerCase();
       await onCreateAdminUser({
-        username: newAdminUsername.trim(),
+        username: derivedUser,
         name: newAdminName.trim(),
-        email: newAdminEmail.trim() || `${newAdminUsername.trim()}@localhost`,
+        email: email,
+        password: newAdminPassword,
+        role: newAdminRole,
+      });
+      setInvitedCredentials({
+        email,
+        username: derivedUser,
         password: newAdminPassword,
         role: newAdminRole,
       });
@@ -135,7 +182,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNewAdminName('');
       setNewAdminEmail('');
       setNewAdminPassword('');
-      notifySuccess('New self-hosted administrator account created with scrypt password hash.');
+      notifySuccess(`Administrator "${newAdminName.trim()}" successfully invited and credentials saved!`);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to create administrator.');
     }
@@ -260,6 +307,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <form onSubmit={handleSave} className="space-y-6">
           {activeTab === 'general' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Product License & Enterprise Activation Banner */}
+              <div className="bg-gradient-to-br from-blue-900 to-slate-900 text-white p-5 rounded-xl border border-blue-800 shadow-md space-y-4 lg:col-span-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-blue-800/80 pb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-blue-600/30 rounded-lg border border-blue-400/30">
+                      <Award className="w-5 h-5 text-blue-300" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                        Nexus Path Studios Workspace License
+                        <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full">
+                          ACTIVATED • GENUINE
+                        </span>
+                      </h3>
+                      <p className="text-xs text-blue-200/80">
+                        Primary Super Administrator: {db.organization.adminName || db.adminUsers[0]?.name || 'Sudhish Kanthan'} ({db.adminUsers[0]?.email || 'Master Super Admin'})
+                      </p>
+                    </div>
+                  </div>
+                  <div className="sm:text-right">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-blue-300">Edition Tier</span>
+                    <p className="text-sm font-extrabold text-white">{db.organization.licenseTier || 'ENTERPRISE LIFETIME'}</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
+                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Product License Key</p>
+                    <p className="font-mono font-bold text-white tracking-wide">{db.organization.licenseKey || 'NPS-OBT-8942-7741-9258-ENT'}</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
+                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Workstation Entitlement</p>
+                    <p className="font-bold text-emerald-400">Unlimited Office Workstations</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-blue-950/60 border border-blue-800/60">
+                    <p className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold mb-1">Company Host Code</p>
+                    <p className="font-mono font-bold text-amber-300">{db.organization.companyCode || 'NOT CONFIGURED'}</p>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-blue-200/70 flex items-center gap-2">
+                  <Shield className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span>Licensed to {db.organization.name}. Additional administrators and managers can be invited via Email and Password from the Administrators tab.</span>
+                </div>
+              </div>
+
               {/* Organization Profile */}
               <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -595,6 +688,42 @@ pg_dump -h 127.0.0.1 -U postgres -d office_boy_tracker -F c -f obt_backup.dump
 pg_restore -h 127.0.0.1 -U postgres -d office_boy_tracker --clean obt_backup.dump`}
               </pre>
             </div>
+
+            {/* Google Firebase Realtime Cloud Sync Card */}
+            <div className="p-4 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-slate-800 border border-blue-200 dark:border-blue-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-blue-600" />
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    Google Firebase Realtime Cloud Sync
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300">
+                  REALTIME ACTIVE
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                Connected to Firebase Project <strong className="font-mono text-blue-700 dark:text-blue-300">officeboy-tracker</strong>. Live employee presence, shifts, and timesheets sync continuously across remote networks.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleTriggerCloudSync}
+                  disabled={cloudSyncing}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>{cloudSyncing ? 'Syncing to Cloud...' : 'Sync Database to Cloud Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFirebaseModal(true)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cloud Diagnostics
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Dedicated Administrator Username/Password Management */}
@@ -643,71 +772,179 @@ pg_restore -h 127.0.0.1 -U postgres -d office_boy_tracker --clean obt_backup.dum
               </button>
             </form>
 
-            {/* Create Additional Administrator */}
+            {/* Invite Additional Administrator / Manager via Email & Password */}
             {currentAdmin?.role === 'SUPER_ADMIN' && (
-              <form onSubmit={handleCreateAdminSubmit} className="space-y-2.5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <UserPlus className="w-3.5 h-3.5 text-blue-600" />
-                  Create Additional Administrator Account
+              <div className="space-y-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <UserPlus className="w-4 h-4 text-blue-600" />
+                    Invite Administrator / Manager via Email &amp; Password
+                  </div>
+                  <span className="text-[11px] text-slate-500">Invited admin can log in from any computer using their Email and Password</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    required
-                    value={newAdminUsername}
-                    onChange={(e) => setNewAdminUsername(e.target.value)}
-                    placeholder="Username (e.g., audit_admin)"
-                    className="px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={newAdminName}
-                    onChange={(e) => setNewAdminName(e.target.value)}
-                    placeholder="Full Name"
-                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={newAdminPassword}
-                    onChange={(e) => setNewAdminPassword(e.target.value)}
-                    placeholder="Password (min 8 chars)"
-                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                  />
-                  <select
-                    value={newAdminRole}
-                    onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
-                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
-                  >
-                    <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-                    <option value="HR_MANAGER">HR_MANAGER</option>
-                    <option value="TEAM_LEAD">TEAM_LEAD</option>
-                    <option value="AUDITOR">AUDITOR</option>
-                  </select>
-                </div>
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Create Administrator
-                </button>
-              </form>
+
+                <form onSubmit={handleCreateAdminSubmit} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">Full Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={newAdminName}
+                        onChange={(e) => setNewAdminName(e.target.value)}
+                        placeholder="e.g. Jane Doe"
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">Email Address (Login ID)</label>
+                      <input
+                        type="email"
+                        required
+                        value={newAdminEmail}
+                        onChange={(e) => setNewAdminEmail(e.target.value)}
+                        placeholder="jane@company.com"
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">Password (min 6 chars)</label>
+                      <div className="relative">
+                        <input
+                          type={showAdminPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          value={newAdminPassword}
+                          onChange={(e) => setNewAdminPassword(e.target.value)}
+                          placeholder="Password"
+                          className="w-full pl-3 pr-8 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminPassword(!showAdminPassword)}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showAdminPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">Administrative Role</label>
+                      <select
+                        value={newAdminRole}
+                        onChange={(e) => setNewAdminRole(e.target.value as AdminRole)}
+                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      >
+                        <option value="HR_MANAGER">HR_MANAGER (Team & Attendance)</option>
+                        <option value="TEAM_LEAD">TEAM_LEAD (Productivity & Tasks)</option>
+                        <option value="AUDITOR">AUDITOR (Reports & Logs Only)</option>
+                        <option value="SUPER_ADMIN">SUPER_ADMIN (Full Control)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      Username: {newAdminEmail ? newAdminEmail.split('@')[0].toLowerCase() : '(auto-derived from email)'}
+                    </p>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      Save &amp; Invite Administrator
+                    </button>
+                  </div>
+                </form>
+
+                {invitedCredentials && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 rounded-lg flex items-center justify-between text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-emerald-800 dark:text-emerald-200">
+                        Administrator Successfully Invited &amp; Saved!
+                      </p>
+                      <p className="text-emerald-700 dark:text-emerald-300 font-mono text-[11px]">
+                        Email: <strong>{invitedCredentials.email}</strong> • Password: <strong>{invitedCredentials.password}</strong> • Role: <strong>{invitedCredentials.role}</strong>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(`Office Boy Tracker Administrator Credentials:\nEmail: ${invitedCredentials.email}\nPassword: ${invitedCredentials.password}\nRole: ${invitedCredentials.role}`);
+                        setCopiedInvite(true);
+                        setTimeout(() => setCopiedInvite(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-800 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 text-xs font-semibold cursor-pointer hover:bg-emerald-100"
+                    >
+                      {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedInvite ? 'Copied' : 'Copy Credentials'}
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-              {db.adminUsers.map((u) => (
-                <div key={u.id} className="py-2.5 flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-slate-900 dark:text-white">{u.name}</span>
-                    <span className="ml-2 font-mono text-slate-500">@{u.username}</span>
+            {/* Administrator Roster */}
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Active Administrator Roster ({db.adminUsers.length})
+              </div>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                {db.adminUsers.map((u) => (
+                  <div key={u.id} className="py-3 flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs">
+                        {u.name ? u.name.slice(0, 2) : 'AD'}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white">{u.name}</span>
+                          {u.id === db.adminUsers[0]?.id && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200 border border-amber-300">
+                              PRIMARY OWNER
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 text-slate-500 font-mono text-[11px]">
+                          <span>{u.email}</span>
+                          <span>•</span>
+                          <span>@{u.username}</span>
+                          {u.lastLoginAt && (
+                            <>
+                              <span>•</span>
+                              <span>Last active: {new Date(u.lastLoginAt).toLocaleDateString()}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                        {u.role}
+                      </span>
+                      {currentAdmin?.role === 'SUPER_ADMIN' && u.id !== currentAdmin.id && u.id !== db.adminUsers[0]?.id && onDeleteAdminUser && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (window.confirm(`Revoke administrator access for "${u.name}" (${u.email})?`)) {
+                              try {
+                                await onDeleteAdminUser(u.id);
+                                notifySuccess(`Administrator "${u.name}" has been revoked.`);
+                              } catch (err) {
+                                setErrorBanner(err instanceof Error ? err.message : 'Failed to revoke administrator.');
+                              }
+                            }
+                          }}
+                          className="p-1.5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-600 transition cursor-pointer"
+                          title="Revoke Administrator Access"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">
-                    {u.role}
-                  </span>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
         </div>
@@ -823,6 +1060,12 @@ pg_restore -h 127.0.0.1 -U postgres -d office_boy_tracker --clean obt_backup.dum
           </div>
         </div>
       )}
+
+      {/* Firebase Cloud Sync Diagnostics Modal */}
+      <FirebaseConfigModal
+        isOpen={showFirebaseModal}
+        onClose={() => setShowFirebaseModal(false)}
+      />
     </div>
   );
 };

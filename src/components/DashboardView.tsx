@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   ChevronLeft,
   ChevronRight,
+  Award,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -44,9 +45,12 @@ interface DashboardViewProps {
   adminName: string;
   searchQuery: string;
   onSelectEmployeeDetail: (employee: Employee) => void;
-  onNavigateToEnrollment: () => void;
+  onNavigateToEnrollment?: () => void;
+  onNavigateToLan?: () => void;
   onNavigateToAttendance: () => void;
+  onNavigateToTimesheets?: () => void;
   onNavigateToTeam: () => void;
+  onViewReportCard?: (employee: Employee) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -55,8 +59,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   searchQuery,
   onSelectEmployeeDetail,
   onNavigateToEnrollment,
+  onNavigateToLan,
   onNavigateToAttendance,
+  onNavigateToTimesheets,
   onNavigateToTeam,
+  onViewReportCard,
 }) => {
   const [datePreset, setDatePreset] = useState<DateRangePreset>('today');
   const [flowChartType, setFlowChartType] = useState<'BAR' | 'LINE' | 'AREA'>('BAR');
@@ -220,8 +227,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .filter((emp) =>
         q
           ? emp.name.toLowerCase().includes(q) ||
-            emp.employeeCode.toLowerCase().includes(q) ||
-            emp.designation.toLowerCase().includes(q)
+          emp.employeeCode.toLowerCase().includes(q) ||
+          emp.designation.toLowerCase().includes(q)
           : true
       )
       .map((emp) => {
@@ -248,10 +255,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             emp.currentStatus === 'Active' && latestApp
               ? `${latestApp.applicationName} (${latestApp.executableName})`
               : emp.currentStatus === 'On Break'
-              ? 'Break Period'
-              : emp.currentStatus === 'Idle'
-              ? 'Workstation Idle'
-              : '—',
+                ? 'Break Period'
+                : emp.currentStatus === 'Idle'
+                  ? 'Workstation Idle'
+                  : '—',
           activeSec,
           idleSec,
           totalSec,
@@ -286,28 +293,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Left 8-Col Royal Navy Hero Banner */}
         <div className="lg:col-span-8 rounded-2xl bg-gradient-to-r from-[#0F3466] via-[#15437E] to-[#1B4D8E] p-7 text-white shadow-sm relative overflow-hidden flex flex-col justify-between min-h-[215px]">
-          {/* Peacock Feather / Geometric Radial Illustration on Right matching reference */}
-          <div className="pointer-events-none select-none absolute -right-8 -bottom-10 w-72 h-72 rounded-full bg-[#2563EB]/25 blur-2xl" />
-          <div className="pointer-events-none select-none absolute right-0 bottom-0 opacity-90">
-            <svg width="240" height="190" viewBox="0 0 240 190" fill="none">
-              {/* Outer Feather Plumes */}
-              <ellipse cx="145" cy="95" rx="18" ry="44" transform="rotate(-48 145 95)" fill="#1D4ED8" fillOpacity="0.45" stroke="#38BDF8" strokeOpacity="0.4" />
-              <ellipse cx="165" cy="82" rx="18" ry="46" transform="rotate(-24 165 82)" fill="#1D4ED8" fillOpacity="0.45" stroke="#38BDF8" strokeOpacity="0.4" />
-              <ellipse cx="190" cy="78" rx="18" ry="46" transform="rotate(0 190 78)" fill="#1D4ED8" fillOpacity="0.45" stroke="#38BDF8" strokeOpacity="0.4" />
-              <ellipse cx="212" cy="86" rx="18" ry="46" transform="rotate(24 212 86)" fill="#1D4ED8" fillOpacity="0.45" stroke="#38BDF8" strokeOpacity="0.4" />
-              {/* Feather Eye Accents */}
-              <circle cx="132" cy="82" r="9" fill="#0EA5E9" stroke="#FACC15" strokeWidth="2.5" />
-              <circle cx="156" cy="64" r="9" fill="#0EA5E9" stroke="#FACC15" strokeWidth="2.5" />
-              <circle cx="188" cy="56" r="9" fill="#0EA5E9" stroke="#FACC15" strokeWidth="2.5" />
-              <circle cx="218" cy="66" r="9" fill="#0EA5E9" stroke="#FACC15" strokeWidth="2.5" />
-              {/* Central Crest Dome */}
-              <circle cx="190" cy="145" r="56" fill="#1E40AF" stroke="#38BDF8" strokeWidth="2" strokeOpacity="0.5" />
-              <circle cx="190" cy="145" r="42" fill="#1D4ED8" />
-              <circle cx="174" cy="138" r="9" fill="#0F172A" stroke="#38BDF8" strokeWidth="2.5" />
-              <circle cx="176" cy="136" r="3" fill="#FFFFFF" />
-              <circle cx="206" cy="138" r="9" fill="#0F172A" stroke="#38BDF8" strokeWidth="2.5" />
-              <circle cx="208" cy="136" r="3" fill="#FFFFFF" />
-              <polygon points="190,144 184,154 196,154" fill="#FACC15" />
+          {/* Subtle Modern Concentric Ambient Circles Decoration */}
+          <div className="pointer-events-none select-none absolute -right-12 -bottom-16 w-80 h-80 rounded-full bg-[#2563EB]/20 blur-3xl" />
+          <div className="pointer-events-none select-none absolute right-4 bottom-2 opacity-25">
+            <svg width="220" height="180" viewBox="0 0 220 180" fill="none">
+              <circle cx="160" cy="130" r="120" stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="4 4" />
+              <circle cx="160" cy="130" r="90" stroke="#FACC15" strokeWidth="1.5" />
+              <circle cx="160" cy="130" r="60" stroke="#38BDF8" strokeWidth="2" />
+              <circle cx="160" cy="130" r="30" stroke="#FACC15" strokeWidth="2.5" />
+              <circle cx="160" cy="130" r="8" fill="#FFFFFF" />
             </svg>
           </div>
 
@@ -321,12 +315,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-xs sm:text-sm text-blue-100/95 leading-relaxed">
               Welcome back to your workspace. You have{' '}
               <span className="font-bold text-[#FACC15] underline decoration-[#FACC15]/70 underline-offset-2">
-                {onlineDevicesCount} active Windows agents
+                {currentlyActiveCount} staff active on Local LAN
               </span>{' '}
               and{' '}
-              <span className="font-bold text-[#FACC15] underline decoration-[#FACC15]/70 underline-offset-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateToTimesheets) onNavigateToTimesheets();
+                  else onNavigateToAttendance();
+                }}
+                className="font-bold text-[#FACC15] underline decoration-[#FACC15]/70 underline-offset-2 hover:opacity-85 cursor-pointer"
+                title="Click to view daily Staff Timesheets"
+              >
                 {presentTodayCount} staff present
-              </span>{' '}
+              </button>{' '}
               across your monitored roster today.
             </p>
           </div>
@@ -334,16 +336,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="relative z-10 flex flex-wrap items-center gap-3 pt-5">
             <button
               type="button"
-              onClick={onNavigateToEnrollment}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#0F294A] font-extrabold text-xs tracking-wide uppercase shadow-xs transition-colors cursor-pointer"
-            >
-              <span>+ ENROLL COMPUTER</span>
-            </button>
-
-            <button
-              type="button"
               onClick={onNavigateToTeam}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/25 text-white font-bold text-xs tracking-wide uppercase transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] text-[#0F294A] font-extrabold text-xs tracking-wide uppercase shadow-xs transition-colors cursor-pointer"
             >
               <Users className="w-3.5 h-3.5" />
               <span>MANAGE STAFF</span>
@@ -428,14 +422,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Card 2: Staff Present Fraction (Bright Blue Top Accent) */}
-        <div className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#2563EB] shadow-xs flex flex-col justify-between min-h-[190px]">
-          <div className="flex items-center justify-end">
-            <Users className="w-5 h-5 text-[#2563EB] dark:text-blue-400" />
+        {/* Card 2: Staff Present Fraction (Bright Blue Top Accent) - Clickable to Timesheets */}
+        <div
+          onClick={() => {
+            if (onNavigateToTimesheets) onNavigateToTimesheets();
+            else onNavigateToAttendance();
+          }}
+          className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 border-t-[5px] border-t-[#2563EB] shadow-xs flex flex-col justify-between min-h-[190px] cursor-pointer hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 transition-all group"
+          title="Click to view daily Staff Timesheets & Presence"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#2563EB] dark:text-blue-400 group-hover:bg-[#2563EB] group-hover:text-white transition-colors">
+              View Timesheets →
+            </span>
+            <Users className="w-5 h-5 text-[#2563EB] dark:text-blue-400 group-hover:scale-110 transition-transform" />
           </div>
 
           <div className="my-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-[#2563EB] transition-colors">
               STAFF PRESENT
             </div>
             <div className="text-4xl font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-1">
@@ -445,7 +449,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
-            <span>TODAY&apos;S ATTENDANCE</span>
+            <span>TODAY&apos;S ATTENDANCE · CLICK FOR TIMESHEETS</span>
           </div>
         </div>
 
@@ -457,22 +461,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => setHubTab('TELEMETRY')}
-                className={`text-xs font-extrabold uppercase tracking-wider pb-2 -mb-3.5 border-b-2 transition-colors cursor-pointer ${
-                  hubTab === 'TELEMETRY'
-                    ? 'border-[#15437E] text-[#15437E] dark:border-blue-400 dark:text-white'
-                    : 'border-transparent text-slate-400 hover:text-slate-600'
-                }`}
+                className={`text-xs font-extrabold uppercase tracking-wider pb-2 -mb-3.5 border-b-2 transition-colors cursor-pointer ${hubTab === 'TELEMETRY'
+                  ? 'border-[#15437E] text-[#15437E] dark:border-blue-400 dark:text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-600'
+                  }`}
               >
                 TELEMETRY SUMMARY
               </button>
               <button
                 type="button"
                 onClick={() => setHubTab('AUDIT')}
-                className={`text-xs font-extrabold uppercase tracking-wider pb-2 -mb-3.5 border-b-2 transition-colors cursor-pointer ${
-                  hubTab === 'AUDIT'
-                    ? 'border-[#15437E] text-[#15437E] dark:border-blue-400 dark:text-white'
-                    : 'border-transparent text-slate-400 hover:text-slate-600'
-                }`}
+                className={`text-xs font-extrabold uppercase tracking-wider pb-2 -mb-3.5 border-b-2 transition-colors cursor-pointer ${hubTab === 'AUDIT'
+                  ? 'border-[#15437E] text-[#15437E] dark:border-blue-400 dark:text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-600'
+                  }`}
               >
                 AUDIT TRAIL ({db.auditLogs.length})
               </button>
@@ -616,11 +618,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   key={mode}
                   type="button"
                   onClick={() => setFlowChartType(mode)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
-                    flowChartType === mode
-                      ? 'bg-white dark:bg-slate-900 text-[#15437E] dark:text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
+                  className={`px-2.5 py-1 rounded text-[10px] font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${flowChartType === mode
+                    ? 'bg-white dark:bg-slate-900 text-[#15437E] dark:text-white shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                    }`}
                 >
                   {mode}
                 </button>
@@ -745,18 +746,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="text-center py-10 px-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-3">
             <ShieldCheck className="w-8 h-8 text-[#15437E] mx-auto opacity-80" />
             <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
-              No Employees or Windows Computers Enrolled Yet
+              No Employees Connected on Local LAN Yet
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              This self-hosted console contains zero dummy data. Click <strong>+ ENROLL COMPUTER</strong> above to register your departments, employees, and Windows workstations.
+              This self-hosted console connects employees directly over your office network. Use the top bar Connection Hub or Manage Staff to enroll employees and track shifts.
             </p>
             <button
               type="button"
-              onClick={onNavigateToEnrollment}
+              onClick={onNavigateToLan || onNavigateToEnrollment}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-extrabold uppercase tracking-wider bg-[#15437E] hover:bg-[#0F3466] text-white shadow-xs transition-colors cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5 text-[#FACC15]" />
-              Enroll First Windows Computer
+              Manage LAN Connections
             </button>
           </div>
         ) : (
@@ -765,7 +766,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                   <th className="py-3 px-3">Employee</th>
-                  <th className="py-3 px-3">Workstation</th>
+                  <th className="py-3 px-3">Device / Hostname</th>
                   <th className="py-3 px-3">Current Status</th>
                   <th className="py-3 px-3">First Login</th>
                   <th className="py-3 px-3">Last Activity</th>
@@ -790,9 +791,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <div className="w-8 h-8 rounded-lg bg-[#15437E] text-white flex items-center justify-center font-bold text-xs shrink-0">
                             {getInitials(row.emp.name)}
                           </div>
-                          <div>
-                            <div className="font-bold text-slate-900 dark:text-white">
-                              {row.emp.name}
+                          <div className="flex-1">
+                            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <span>{row.emp.name}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (onViewReportCard) onViewReportCard(row.emp);
+                                }}
+                                title="View Employee Daily Report Card"
+                                className="p-0.5 rounded text-amber-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 cursor-pointer"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                             <div className="text-[11px] font-mono text-slate-400">
                               {row.emp.employeeCode} · {row.emp.designation}
@@ -801,8 +813,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-3 font-mono text-slate-600 dark:text-slate-300">
-                        {row.device ? `${row.device.hostname} (${row.device.deviceCode})` : 'Unassigned'}
+                      <td className="py-3.5 px-3 font-mono text-[11px]">
+                        {row.emp.lanIp ? (
+                          <span className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                            {row.device?.hostname ? `${row.device.hostname} (${row.emp.lanIp})` : row.emp.lanIp}
+                          </span>
+                        ) : row.emp.currentStatus !== 'Offline' ? (
+                          <span className="text-blue-700 dark:text-blue-400 font-semibold flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                            {row.device?.hostname || 'LAN Active'}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">{row.device?.hostname || 'Disconnected'}</span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-3">
