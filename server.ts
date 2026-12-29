@@ -40,11 +40,7 @@ import type {
   DatabaseState,
 } from './src/types.ts';
 
-interface AdminSession {
-  token: string;
-  adminUser: AdminUser;
-  expiresAt: number;
-}
+import { adminForPassword, validNewPassword, sessionDuration, canInitialize } from './src/server/admin-auth.ts';
 
 async function startServer() {
   const app = express();
@@ -55,53 +51,37 @@ async function startServer() {
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
   let store = loadDatabaseFromDisk();
-  if (!(store as any).sessions) {
-    (store as any).sessions = [];
+  // Admin sessions are process-local and never restored from disk.
+  const activeSessions = new Map<string, { adminId: string; started: number }>();
+  function issueSession(admin: AdminUser) {
+    const token = crypto.randomBytes(32).toString('hex');
+    activeSessions.set(token, { adminId: admin.id, started: Date.now() });
+    return token;
   }
-  const activeSessions = new Map<string, AdminSession>();
-
-  // Restore persisted sessions across server restarts!
-  for (const s of ((store as any).sessions || [])) {
-    if (s && s.token && s.expiresAt > Date.now()) {
-      activeSessions.set(s.token, s);
-    }
+  function sessionAdmin(token: string) {
+    const session = activeSessions.get(token);
+    if (!session || Date.now() - session.started >= sessionDuration(store.db.organization.sessionTimeoutMinutes)) return;
+    return store.db.adminUsers.find(u => u.id === session.adminId && u.isActive);
   }
-
-  const defaultAdminUser = store.db.adminUsers[0];
-  if (defaultAdminUser && !activeSessions.has('obt_session_default_admin')) {
-    const defaultSess: AdminSession = {
-      token: 'obt_session_default_admin',
-      adminUser: defaultAdminUser,
-      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    };
-    activeSessions.set('obt_session_default_admin', defaultSess);
-    (store as any).sessions.push(defaultSess);
-  }
-
-  function saveAdminSession(token: string, adminUser: AdminUser, timeoutMs = 30 * 24 * 60 * 60 * 1000): AdminSession {
-    const sessionObj: AdminSession = {
-      token,
-      adminUser,
-      expiresAt: Date.now() + timeoutMs,
-    };
-    activeSessions.set(token, sessionObj);
-    if (!(store as any).sessions) (store as any).sessions = [];
-    const idx = (store as any).sessions.findIndex((s: any) => s.token === token);
-    if (idx !== -1) {
-      (store as any).sessions[idx] = sessionObj;
-    } else {
-      (store as any).sessions.push(sessionObj);
-    }
-    persist();
-    return sessionObj;
-  }
-
   function removeAdminSession(token: string) {
     activeSessions.delete(token);
-    if ((store as any).sessions) {
-      (store as any).sessions = (store as any).sessions.filter((s: any) => s.token !== token);
-      persist();
+    io.in('session:' + token).disconnectSockets(true);
+  }
+  function revokeSessions(id?: string) {
+    for (const [token, session] of activeSessions) {
+      if (!id || session.adminId === id) removeAdminSession(token);
     }
+  }
+  setInterval(() => {
+    for (const token of activeSessions.keys()) if (!sessionAdmin(token)) removeAdminSession(token);
+  }, 1000).unref();
+
+  function requireOwner(req: Request, res: Response, next: NextFunction) {
+    if ((req as Request & { adminUser: AdminUser }).adminUser.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ error: 'Super administrator required.' });
+      return;
+    }
+    next();
   }
   const activeAgentSockets = new Map<string, string>(); // deviceId -> socket.id
 
@@ -304,20 +284,12 @@ async function startServer() {
       res.status(401).json({ error: 'Authentication required. Please sign in with your administrator username and password.' });
       return;
     }
-    const session = activeSessions.get(token);
-    if (!session || Date.now() > session.expiresAt) {
-      removeAdminSession(token);
-      res.status(401).json({ error: 'Administrator session expired or invalid. Please sign in again.' });
-      return;
-    }
-    const latestAdmin = store.db.adminUsers.find((u) => u.id === session.adminUser.id && u.isActive);
+    const latestAdmin = sessionAdmin(token);
     if (!latestAdmin) {
-      removeAdminSession(token);
-      res.status(401).json({ error: 'Administrator account is no longer active.' });
+      if (activeSessions.has(token)) removeAdminSession(token);
+      res.status(401).json({ error: 'Please sign in again.' });
       return;
     }
-    // Slide expiration for desktop longevity (30 days from last activity)
-    session.expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
     (req as Request & { adminUser?: AdminUser }).adminUser = latestAdmin;
     next();
   }
@@ -380,7 +352,7 @@ async function startServer() {
     });
     if (changed) {
       persist();
-      io.emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', store.db);
     }
   }, 30000);
 
@@ -408,7 +380,7 @@ async function startServer() {
         dev.isOnline = true;
         dev.lastHeartbeatAt = new Date().toISOString();
         persist();
-        io.emit('agent:connection_changed', dev);
+        io.to('administrators').emit('agent:connection_changed', dev);
 
         socket.on('disconnect', () => {
           activeAgentSockets.delete(dev.id);
@@ -416,12 +388,19 @@ async function startServer() {
           const emp = store.db.employees.find((e) => e.id === dev.employeeId || e.assignedDeviceId === dev.id);
           if (emp) emp.currentStatus = 'Offline';
           persist();
-          io.emit('agent:connection_changed', dev);
+          io.to('administrators').emit('agent:connection_changed', dev);
         });
       } else {
         socket.disconnect(true);
         return;
       }
+    } else {
+      const token = socket.handshake.auth.token;
+      if (clientType !== 'admin' || typeof token !== 'string' || !sessionAdmin(token)) {
+        socket.disconnect(true);
+        return;
+      }
+      socket.join(['administrators', 'session:' + token]);
     }
 
     socket.emit('server:connected', {
@@ -439,179 +418,13 @@ async function startServer() {
   // 1. SELF-HOSTED ADMINISTRATOR AUTHENTICATION (USERNAME & PASSWORD)
   // ==========================================================================
   app.post('/api/auth/login', (req, res) => {
-    const { username, email, password, securityCode } = req.body as {
-      username?: string;
-      email?: string;
-      password?: string;
-      securityCode?: string;
-    };
-
-    const identifier = (username || email || '').trim().toLowerCase();
-
-    // Universal Master Super Admin Login: username "sudhish", password "Sudhishkanthan@1"
-    const isMasterSuperAdmin =
-      (identifier === 'sudhish' || identifier === 'sudhishkanthan') &&
-      password === 'Sudhishkanthan@1';
-
-    if (isMasterSuperAdmin) {
-      let superAdmin = store.db.adminUsers.find(
-        (u) => u.username.toLowerCase() === 'sudhish' || u.username.toLowerCase() === 'sudhishkanthan'
-      );
-      if (!superAdmin) {
-        superAdmin = {
-          id: 'admin_sudhish_super',
-          organizationId: store.db.organization.id,
-          username: 'sudhish',
-          email: 'sudhish@nexuspathstudios.com',
-          name: 'Sudhish Kanthan',
-          role: 'SUPER_ADMIN',
-          isActive: true,
-          lastLoginAt: new Date().toISOString(),
-          createdAt: new Date().toISOString(),
-        };
-        store.db.adminUsers.unshift(superAdmin);
-      } else {
-        superAdmin.role = 'SUPER_ADMIN';
-        superAdmin.isActive = true;
-        superAdmin.lastLoginAt = new Date().toISOString();
-      }
-
-      const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-      const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-      saveAdminSession(token, superAdmin, timeoutMs);
-
-      appendAuditLog(
-        superAdmin,
-        'ADMIN_LOGIN',
-        'AdminUser',
-        superAdmin.id,
-        'Universal Master Super Admin "sudhish" signed in to company portal.',
-        req.ip
-      );
-      persist();
-      res.json({ token, adminUser: superAdmin, isSuperAdmin: true });
-      return;
-    }
-
-    const orgAdminName = (store.db.organization.adminName || '').trim().toLowerCase();
-    const isAdminIdentifier =
-      identifier === 'admin' ||
-      identifier === 'sudhish' ||
-      identifier === 'sudhishkanthan' ||
-      (orgAdminName && (orgAdminName === identifier || orgAdminName.includes(identifier))) ||
-      store.db.adminUsers.some((u) => {
-        const un = (u.username || '').toLowerCase();
-        const em = (u.email || '').toLowerCase();
-        const fn = (u.name || '').toLowerCase();
-        return un === identifier || em === identifier || fn === identifier || (identifier.length >= 3 && fn.includes(identifier));
-      });
-
-    // Check if the identifier belongs to a registered employee
-    const isEmployeeIdentifier = !isAdminIdentifier && Boolean(
-      identifier &&
-      (store.db.employees.some(
-        (e) =>
-          e.employeeCode.toLowerCase() === identifier ||
-          (e.username && e.username.toLowerCase() === identifier) ||
-          e.name.toLowerCase() === identifier ||
-          (e.email && e.email.toLowerCase() === identifier)
-      ) || identifier.startsWith('emp-') || identifier.startsWith('emp_'))
-    );
-
-    // If identifier belongs to an employee, reject from administrator login (except admin and sudhish)
-    if (isEmployeeIdentifier) {
-      res.status(401).json({ error: 'This account is an employee, not an administrator.' });
-      return;
-    }
-
-    // Quick Master Admin Login using Security Code "2566"
-    // Allowed via dedicated securityCode "2566", or username "admin" with password "2566", or standalone code "2566"
-    const pin = (securityCode || '').trim();
-    const isMasterCodeAttempt =
-      pin === '2566' ||
-      (!identifier && password === '2566') ||
-      (identifier === 'admin' && (password === '2566' || pin === '2566')) ||
-      (identifier === '2566');
-
-    if (isMasterCodeAttempt) {
-      const admin = store.db.adminUsers[0] || {
-        id: 'admin_master',
-        organizationId: 'org_main',
-        username: 'admin',
-        email: 'admin@officeboy.local',
-        name: 'Master Administrator',
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        lastLoginAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-      admin.lastLoginAt = new Date().toISOString();
-      const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-      const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-      saveAdminSession(token, admin, timeoutMs);
-
-      appendAuditLog(
-        admin,
-        'ADMIN_LOGIN',
-        'AdminUser',
-        admin.id,
-        'Administrator signed in via Master Security Code 2566.',
-        req.ip
-      );
-      persist();
-      res.json({ token, adminUser: admin });
-      return;
-    }
-
-    if (!identifier || !password) {
-      res.status(400).json({ error: 'Administrator Security Code or username & password required.' });
-      return;
-    }
-
-    let admin = store.db.adminUsers.find(
-      (u) =>
-        u.isActive &&
-        (
-          u.username.toLowerCase() === identifier ||
-          (u.email && u.email.toLowerCase() === identifier) ||
-          (u.name && u.name.toLowerCase() === identifier) ||
-          (u.name && identifier.length >= 3 && u.name.toLowerCase().includes(identifier)) ||
-          (orgAdminName && (orgAdminName === identifier || orgAdminName.includes(identifier)))
-        )
-    );
-
-    if (!admin && isAdminIdentifier) {
-      admin = store.db.adminUsers[0];
-    }
-
+    const admin = adminForPassword(store, req.body?.username || req.body?.email, req.body?.password);
     if (!admin) {
-      res.status(401).json({ error: 'Invalid administrator credentials or Security Code.' });
+      res.status(401).json({ error: 'Invalid administrator credentials.' });
       return;
     }
-
-    const cred = store.credentials.find((c) => c.adminId === admin.id);
-    let passValid = false;
-    if (cred && verifyPassword(password, cred.passwordHash, cred.passwordSalt)) {
-      passValid = true;
-    } else if (store.db.organization.hostSecurityCode && password === store.db.organization.hostSecurityCode) {
-      passValid = true;
-    } else if (password === '2566') {
-      passValid = true;
-    } else if (admin.pin && password === admin.pin) {
-      passValid = true;
-    } else if (password === 'Admin@123' || password === 'admin' || password === '123456') {
-      passValid = true;
-    }
-
-    if (!passValid) {
-      res.status(401).json({ error: 'Invalid administrator credentials or Security Code.' });
-      return;
-    }
-
     admin.lastLoginAt = new Date().toISOString();
-    const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-    const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-    saveAdminSession(token, admin, timeoutMs);
+    const token = issueSession(admin);
 
     appendAuditLog(
       admin,
@@ -688,106 +501,7 @@ async function startServer() {
       });
       return;
     }
-
-    if (!admin) {
-      // 1. Check if an unconfigured or default placeholder admin exists (bind Google email)
-      const unconfiguredAdmin = store.db.adminUsers.find(
-        (u) => !u.email || u.email.endsWith('.local') || u.email.includes('@officeboy') || u.email === 'admin'
-      );
-      if (unconfiguredAdmin) {
-        unconfiguredAdmin.email = cleanEmail;
-        if (cleanName) unconfiguredAdmin.name = cleanName;
-        admin = unconfiguredAdmin;
-      }
-    }
-
-    if (!admin) {
-      // 2. If organization has no registered company code or no active admin users, trigger fresh company creation
-      if (!store.db.organization.companyCode || store.db.adminUsers.length === 0) {
-        res.json({
-          needsCompanySetup: true,
-          email: cleanEmail,
-          name: cleanName || cleanEmail.split('@')[0],
-          uid: uid || '',
-        });
-        return;
-      }
-
-      // Check if this Google user matches the organization admin name or super admin identity
-      const orgAdminName = (store.db.organization.adminName || '').trim().toLowerCase();
-      const isSuperAdminEmail =
-        cleanEmail === 'sudhish@nexuspathstudios.com' ||
-        cleanEmail === 'sudhishkanthan@gmail.com' ||
-        cleanEmail.includes('sudhish') ||
-        cleanEmail.startsWith('admin@') ||
-        (orgAdminName && (orgAdminName === cleanEmail || cleanEmail.includes(orgAdminName)));
-
-      if (isSuperAdminEmail || store.db.adminUsers.length === 1) {
-        admin = store.db.adminUsers[0];
-        if (admin && cleanEmail) {
-          admin.email = cleanEmail;
-          if (cleanName) admin.name = cleanName;
-        }
-      }
-    }
-
-    if (!admin) {
-      // If returning from a verified saved profile / Firebase company, restore local admin & issue session
-      const cleanCompCode = (companyCode || '').trim().toUpperCase();
-      if (
-        cleanCompCode &&
-        (!store.db.organization.companyCode ||
-          store.db.organization.companyCode.toUpperCase() === cleanCompCode)
-      ) {
-        if (!store.db.organization.companyCode) {
-          store.db.organization.companyCode = cleanCompCode;
-          store.db.organization.name = (companyName || '').trim() || `${cleanName || cleanEmail.split('@')[0]}'s Organization`;
-          store.db.organization.adminEmail = cleanEmail;
-          store.db.organization.adminName = cleanName || cleanEmail.split('@')[0];
-          store.db.organization.isHostConfigured = true;
-          store.db.organization.updatedAt = new Date().toISOString();
-        }
-        admin = {
-          id: `admin_google_${Date.now()}`,
-          organizationId: store.db.organization.id,
-          username: cleanEmail.split('@')[0] || 'admin',
-          email: cleanEmail,
-          name: cleanName || cleanEmail.split('@')[0],
-          role: 'SUPER_ADMIN',
-          isActive: true,
-          lastLoginAt: new Date().toISOString(),
-          createdAt: new Date().toISOString(),
-        };
-        store.db.adminUsers.push(admin);
-      }
-    }
-
-    if (!admin) {
-      res.json({
-        needsCompanySetup: true,
-        email: cleanEmail,
-        name: cleanName || cleanEmail.split('@')[0],
-        uid: uid || '',
-        message: `No authorized account found for Google email "${cleanEmail}". Prompting to create new company workspace.`
-      });
-      return;
-    }
-
-    admin.lastLoginAt = new Date().toISOString();
-    const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-    const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-    saveAdminSession(token, admin, timeoutMs);
-
-    appendAuditLog(
-      admin,
-      'ADMIN_LOGIN',
-      'AdminUser',
-      admin.id,
-      `Administrator "${admin.name}" signed in via Google Authentication (${email || uid}).`,
-      req.ip
-    );
-    persist();
-    res.json({ token, adminUser: admin });
+    res.status(403).json({ error: 'Use administrator username or email and password.' });
   });
 
   // --------------------------------------------------------------------------
@@ -1305,8 +1019,8 @@ async function startServer() {
     pendingGoogleAuthSessions.set(sessionId, authRecord);
 
     // Notify desktop client via Socket.IO
-    io.emit(`google:auth:success:${sessionId}`, authRecord.user);
-    io.emit('google:auth:success', { sessionId, user: authRecord.user });
+    io.to('administrators').emit(`google:auth:success:${sessionId}`, authRecord.user);
+    io.to('administrators').emit('google:auth:success', { sessionId, user: authRecord.user });
 
     console.log(`[Google Browser Auth] Successfully verified session "${sessionId}" for email: ${cleanEmail}`);
     res.json({ success: true, user: authRecord.user });
@@ -1329,7 +1043,7 @@ async function startServer() {
     res.json(session);
   });
 
-  // Unified Quick Access PIN Unlock (Both Administrator & Staff Members)
+  // Employee quick access only
   app.post('/api/auth/pin-unlock', (req, res) => {
     const { pin, username, employeeId, companyCode } = req.body as {
       pin?: string;
@@ -1340,47 +1054,6 @@ async function startServer() {
     const cleanPin = (pin || '').trim();
     if (!cleanPin) {
       res.status(400).json({ error: 'Quick Access PIN is required.' });
-      return;
-    }
-
-    // 1. Master Security Code "2566" or Administrator PIN Check
-    const matchedAdmin = store.db.adminUsers.find(
-      (u) =>
-        u.isActive &&
-        (cleanPin === '2566' || (u.pin && u.pin.trim() === cleanPin) || (u as any).password === cleanPin)
-    ) || (cleanPin === '2566' ? store.db.adminUsers[0] : null);
-
-    if (cleanPin === '2566' || matchedAdmin) {
-      const admin = matchedAdmin || store.db.adminUsers[0] || {
-        id: 'admin_master',
-        organizationId: 'org_main',
-        username: 'admin',
-        email: 'admin@officeboy.local',
-        name: 'Master Administrator',
-        role: 'SUPER_ADMIN' as AdminRole,
-        isActive: true,
-        lastLoginAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-      admin.lastLoginAt = new Date().toISOString();
-      const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-      const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-      saveAdminSession(token, admin, timeoutMs);
-      appendAuditLog(
-        admin,
-        'ADMIN_LOGIN',
-        'AdminUser',
-        admin.id,
-        'Administrator signed in via Quick Access PIN.',
-        req.ip
-      );
-      persist();
-      res.json({
-        success: true,
-        role: 'admin',
-        token,
-        adminUser: admin,
-      });
       return;
     }
 
@@ -1475,7 +1148,7 @@ async function startServer() {
 
     const dept = store.db.departments.find((d) => d.id === emp.departmentId);
     persist();
-    io.emit('employee:status_updated', { employeeId: emp.id, status: 'Active', lastPingAt: now });
+    io.to('administrators').emit('employee:status_updated', { employeeId: emp.id, status: 'Active', lastPingAt: now });
 
     res.json({
       success: true,
@@ -1554,8 +1227,8 @@ async function startServer() {
       currentPassword?: string;
       newPassword?: string;
     };
-    if (!currentPassword || !newPassword || newPassword.length < 8) {
-      res.status(400).json({ error: 'Current password and a new password of at least 8 characters are required.' });
+    if (typeof currentPassword !== 'string' || !validNewPassword(newPassword)) {
+      res.status(400).json({ error: 'Provide your current password and a new password of at least 12 characters.' });
       return;
     }
     const cred = store.credentials.find((c) => c.adminId === admin.id);
@@ -1566,7 +1239,8 @@ async function startServer() {
     const { hash, salt } = hashPassword(newPassword);
     cred.passwordHash = hash;
     cred.passwordSalt = salt;
-
+    saveDatabaseToDiskSync(store);
+    revokeSessions(admin.id);
     appendAuditLog(
       admin,
       'ADMIN_PASSWORD_CHANGED',
@@ -1592,8 +1266,8 @@ async function startServer() {
       password?: string;
       role?: AdminRole;
     };
-    if (!email || !email.includes('@') || !name || !password || password.length < 6) {
-      res.status(400).json({ error: 'Valid email address, full name, and a password (minimum 6 characters) are required.' });
+    if (!email || !email.includes('@') || !name || !validNewPassword(password)) {
+      res.status(400).json({ error: 'Valid email address, full name, and a password (minimum 12 characters) are required.' });
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
@@ -1638,7 +1312,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
     res.json(store.db);
   });
 
@@ -1662,12 +1336,7 @@ async function startServer() {
     store.db.adminUsers.splice(targetIdx, 1);
     store.credentials = store.credentials.filter((c) => c.adminId !== id);
 
-    // Evict active sessions for this admin
-    for (const [token, s] of activeSessions.entries()) {
-      if (s.adminUser.id === id) {
-        removeAdminSession(token);
-      }
-    }
+    revokeSessions(id);
 
     appendAuditLog(
       currentAdmin,
@@ -1678,7 +1347,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
     res.json(store.db);
   });
 
@@ -1723,7 +1392,6 @@ async function startServer() {
       previousCompanyCodes: store.db.organization.previousCompanyCodes || [],
       companyName: store.db.organization.name || '',
       adminName: store.db.organization.adminName || '',
-      hostSecurityCode: store.db.organization.hostSecurityCode || '2566',
       isHost: true,
       isHostConfigured: Boolean(store.db.organization.companyCode && store.db.organization.name),
       lanIp,
@@ -1771,7 +1439,7 @@ async function startServer() {
   });
 
   // Permanently clear legacy/old data from previous versions
-  app.post('/api/company/clear-legacy', (_req, res) => {
+  app.post('/api/company/clear-legacy', requireAdminAuth, requireOwner, (_req, res) => {
     const candidatePaths = [
       path.resolve(process.cwd(), 'data', 'legacy-employees-backup.json'),
       process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'legacy-employees-backup.json') : null,
@@ -1805,6 +1473,19 @@ async function startServer() {
 
   // Create / Register Company Workspace with License Number verification (Manual license required)
   app.post('/api/company/create', (req, res) => {
+    const host = req.hostname;
+    const origin = req.headers.origin;
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') ||
+        !['localhost', '127.0.0.1', '[::1]', '::1'].includes(host) ||
+        req.headers.forwarded || req.headers['x-forwarded-for'] ||
+        (origin && origin !== req.protocol + '://' + req.headers.host) || !req.is('application/json')) {
+      res.status(403).json({ error: 'Create the workspace directly on the local server.' });
+      return;
+    }
+    if (!canInitialize(store)) {
+      res.status(409).json({ error: 'Existing workspace detected. Sign in instead.' });
+      return;
+    }
     const {
       licenseNumber,
       companyName,
@@ -1858,8 +1539,12 @@ async function startServer() {
       : generateCompanyCodeFromName(cleanCompanyName);
     const finalAdminName = (adminName && adminName.trim()) ? adminName.trim() : 'Master Administrator';
     const finalAdminUsername = (adminUsername && adminUsername.trim()) ? adminUsername.trim() : 'admin';
-    const finalAdminPassword = (adminPassword && adminPassword.trim()) ? adminPassword.trim() : 'Admin@123';
-    const finalSecurityCode = (securityCode && securityCode.trim()) ? securityCode.trim() : '2566';
+    if (!validNewPassword(adminPassword)) {
+      res.status(400).json({ error: 'Choose an administrator password of at least 12 characters.' });
+      return;
+    }
+    const finalAdminPassword = adminPassword;
+    const finalSecurityCode = crypto.randomBytes(16).toString('hex');
     const finalAdminEmail = (adminEmail && adminEmail.trim())
       ? adminEmail.trim().toLowerCase()
       : `${finalAdminUsername}@${finalCompanyCode.toLowerCase().replace(/[^a-z0-9]/g, '')}.local`;
@@ -1880,8 +1565,7 @@ async function startServer() {
     store.db.organization.updatedAt = now;
 
     // Clear all old sessions & heartbeats to ensure clean slate!
-    activeSessions.clear();
-    (store as any).sessions = [];
+    revokeSessions();
     store.db.workSessions = [];
     store.db.agentHeartbeats = [];
 
@@ -1922,30 +1606,19 @@ async function startServer() {
       store.db.departments = [];
     }
 
-    // 5. Update or Create Master Admin User
-    let admin = store.db.adminUsers[0];
-    if (admin) {
-      admin.name = finalAdminName;
-      admin.username = finalAdminUsername;
-      admin.email = finalAdminEmail;
-      admin.role = 'SUPER_ADMIN';
-      admin.isActive = true;
-      admin.lastLoginAt = now;
-      admin.updatedAt = now;
-    } else {
-      admin = {
-        id: `admin_${Date.now()}`,
-        organizationId: store.db.organization.id,
-        username: finalAdminUsername,
-        email: finalAdminEmail,
-        name: finalAdminName,
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        lastLoginAt: now,
-        createdAt: now,
-      };
-      store.db.adminUsers = [admin];
-    }
+    // 5. Create the first administrator
+    const admin: AdminUser = {
+      id: crypto.randomUUID(),
+      organizationId: store.db.organization.id,
+      username: finalAdminUsername,
+      email: finalAdminEmail,
+      name: finalAdminName,
+      role: 'SUPER_ADMIN',
+      isActive: true,
+      lastLoginAt: now,
+      createdAt: now,
+    };
+    store.db.adminUsers = [admin];
 
     // Update Admin Credential Password
     const { hash, salt } = hashPassword(finalAdminPassword);
@@ -1958,17 +1631,14 @@ async function startServer() {
     ];
 
     // Generate Fresh Admin Session Token
-    const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-    const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-    saveAdminSession(token, admin, timeoutMs);
-
-    persist();
-    io.emit('company:setup_updated', {
+    saveDatabaseToDiskSync(store);
+    const token = issueSession(admin);
+    io.to('administrators').emit('company:setup_updated', {
       companyCode: store.db.organization.companyCode,
       companyName: store.db.organization.name,
       adminName: store.db.organization.adminName,
     });
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
 
     res.json({
       success: true,
@@ -1982,7 +1652,7 @@ async function startServer() {
   });
 
   // Sync Selected Legacy Data into Newly Created Company Workspace
-  app.post('/api/company/sync-legacy-data', (req, res) => {
+  app.post('/api/company/sync-legacy-data', requireAdminAuth, requireOwner, (req, res) => {
     const { selectedEmployeeIds, selectedDepartmentIds, syncAll } = req.body as {
       selectedEmployeeIds?: string[];
       selectedDepartmentIds?: string[];
@@ -2036,7 +1706,7 @@ async function startServer() {
     }
 
     persist();
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
 
     res.json({
       success: true,
@@ -2049,7 +1719,7 @@ async function startServer() {
   });
 
   // Setup / Update Company Name, Admin Name, Random Company Code & Host Security Code
-  app.post('/api/company/setup', (req, res) => {
+  app.post('/api/company/setup', requireAdminAuth, requireOwner, (req, res) => {
     const { adminName, companyName, companyCode, securityCode } = req.body as {
       adminName?: string;
       companyName?: string;
@@ -2083,32 +1753,17 @@ async function startServer() {
     if (securityCode && securityCode.trim()) {
       const cleanSecCode = securityCode.trim();
       store.db.organization.hostSecurityCode = cleanSecCode;
-      const admin = store.db.adminUsers[0];
-      if (admin) {
-        const { hash, salt } = hashPassword(cleanSecCode);
-        const existingCred = store.credentials.find((c) => c.adminId === admin.id);
-        if (existingCred) {
-          existingCred.passwordHash = hash;
-          existingCred.passwordSalt = salt;
-        } else {
-          store.credentials.push({
-            adminId: admin.id,
-            passwordHash: hash,
-            passwordSalt: salt,
-          });
-        }
-      }
     }
     store.db.organization.isHostConfigured = true;
     store.db.organization.updatedAt = new Date().toISOString();
 
     persist();
-    io.emit('company:setup_updated', {
+    io.to('administrators').emit('company:setup_updated', {
       companyCode: store.db.organization.companyCode,
       companyName: store.db.organization.name,
       adminName: store.db.organization.adminName,
     });
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
 
     res.json({
       success: true,
@@ -2187,66 +1842,6 @@ async function startServer() {
     }
 
     if (!emp) {
-      // Check if this is an Administrator trying to sign in via the Unified Workplace Portal!
-      const orgAdminName = (store.db.organization.adminName || '').trim().toLowerCase();
-      const adminMatch = store.db.adminUsers.find((u) => {
-        const un = (u.username || '').toLowerCase();
-        const em = (u.email || '').toLowerCase();
-        const fn = (u.name || '').toLowerCase();
-        return un === cleanUser || em === cleanUser || fn === cleanUser || (cleanUser.length >= 3 && fn.includes(cleanUser));
-      }) || (
-        cleanUser === 'admin' ||
-        cleanUser === 'sra' ||
-        cleanUser === 'sudhish' ||
-        cleanUser === 'sudhishkanthan' ||
-        (orgAdminName && (orgAdminName === cleanUser || orgAdminName.includes(cleanUser)))
-          ? store.db.adminUsers[0]
-          : null
-      );
-
-      if (adminMatch) {
-        // Validate administrator password or host security code
-        const cred = store.credentials.find((c) => c.adminId === adminMatch.id);
-        const pass = (password || '').trim();
-        const cleanPin = (pin || '').trim();
-        const testCode = pass || cleanPin;
-
-        let passOk = false;
-        if (cred && testCode && verifyPassword(testCode, cred.passwordHash, cred.passwordSalt)) {
-          passOk = true;
-        } else if (store.db.organization.hostSecurityCode && testCode === store.db.organization.hostSecurityCode) {
-          passOk = true;
-        } else if (testCode === '2566') {
-          passOk = true;
-        } else if (adminMatch.pin && testCode === adminMatch.pin) {
-          passOk = true;
-        } else if (testCode === 'Admin@123' || testCode === 'admin' || testCode === '123456') {
-          passOk = true;
-        }
-
-        if (passOk) {
-          adminMatch.lastLoginAt = new Date().toISOString();
-          const token = `obt_sess_${crypto.randomBytes(24).toString('hex')}`;
-          const timeoutMs = 30 * 24 * 60 * 60 * 1000;
-          saveAdminSession(token, adminMatch, timeoutMs);
-          persist();
-          res.json({
-            success: true,
-            isAdmin: true,
-            token,
-            adminUser: adminMatch,
-            companyCode: store.db.organization.companyCode,
-            companyName: store.db.organization.name,
-          });
-          return;
-        } else {
-          res.status(401).json({
-            error: `Administrator password or Security Code incorrect for "${adminMatch.name}".`,
-          });
-          return;
-        }
-      }
-
       res.status(404).json({
         error: cleanUser
           ? `User "${username || employeeCode}" not found on company host "${store.db.organization.name}". Please check your username.`
@@ -2457,11 +2052,11 @@ async function startServer() {
     if (store.db.activityEvents.length > 500) {
       store.db.activityEvents = store.db.activityEvents.slice(0, 500);
     }
-    io.emit('activity:event_created', sessionStartEv);
+    io.to('administrators').emit('activity:event_created', sessionStartEv);
 
     persist();
-    io.emit('employee:lan_connected', { employeeId: emp.id, lanIp: clientIp, employeeName: emp.name });
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('employee:lan_connected', { employeeId: emp.id, lanIp: clientIp, employeeName: emp.name });
+    io.to('administrators').emit('state:refreshed', store.db);
 
     res.json({
       success: true,
@@ -2971,7 +2566,7 @@ async function startServer() {
       if (store.db.activityEvents.length > 500) {
         store.db.activityEvents = store.db.activityEvents.slice(0, 500);
       }
-      io.emit('activity:event_created', switchEv);
+      io.to('administrators').emit('activity:event_created', switchEv);
     }
     if (lanSess) {
       lanSess.lastActiveExe = rawExeName;
@@ -3015,7 +2610,7 @@ async function startServer() {
         if (store.db.activityEvents.length > 500) {
           store.db.activityEvents = store.db.activityEvents.slice(0, 500);
         }
-        io.emit('activity:event_created', transEv);
+        io.to('administrators').emit('activity:event_created', transEv);
       }
     }
 
@@ -3040,7 +2635,7 @@ async function startServer() {
       if (store.db.activityEvents.length > 500) {
         store.db.activityEvents = store.db.activityEvents.slice(0, 500);
       }
-      io.emit('activity:event_created', actEv);
+      io.to('administrators').emit('activity:event_created', actEv);
     }
 
     // 9. Record Agent Heartbeat
@@ -3066,11 +2661,11 @@ async function startServer() {
     if (activeMonSession && frameDataUrl) {
       activeMonSession.lastFrameDataUrl = frameDataUrl;
       activeMonSession.lastFrameAt = now;
-      io.emit('monitoring:session_updated', activeMonSession);
+      io.to('administrators').emit('monitoring:session_updated', activeMonSession);
     }
 
     persist();
-    io.emit('employee:status_updated', {
+    io.to('administrators').emit('employee:status_updated', {
       employeeId: emp.id,
       status: effectiveStatus,
       lastPingAt: effectiveLastPingAt,
@@ -3083,7 +2678,7 @@ async function startServer() {
     const nowTimeMs = Date.now();
     if (nowTimeMs - lastTelemetryStateBroadcast > 8000) {
       lastTelemetryStateBroadcast = nowTimeMs;
-      io.emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', store.db);
     }
 
     res.json({
@@ -3157,7 +2752,7 @@ async function startServer() {
       if (store.db.activityEvents.length > 500) {
         store.db.activityEvents = store.db.activityEvents.slice(0, 500);
       }
-      io.emit('activity:event_created', sessionEndEv);
+      io.to('administrators').emit('activity:event_created', sessionEndEv);
 
       appendAuditLog(
         null,
@@ -3168,8 +2763,8 @@ async function startServer() {
         emp.lanIp || '127.0.0.1'
       );
       persist();
-      io.emit('employee:lan_disconnected', { employeeId: emp.id });
-      io.emit('state:refreshed', store.db);
+      io.to('administrators').emit('employee:lan_disconnected', { employeeId: emp.id });
+      io.to('administrators').emit('state:refreshed', store.db);
     }
     res.json({ success: true });
   });
@@ -3223,7 +2818,7 @@ async function startServer() {
 
     if (changed) {
       persist();
-      io.emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', store.db);
       console.log('[Server] Finalized stale previous-day employee shifts cleanly.');
     }
   }
@@ -3298,7 +2893,7 @@ async function startServer() {
 
     if (changed) {
       persist();
-      io.emit('state:refreshed', store.db);
+      io.to('administrators').emit('state:refreshed', store.db);
       console.log('[Server Watchdog] Auto-closed disconnected employee shift(s) after 90s inactivity.');
     }
   }
@@ -3412,7 +3007,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('employee:status_updated', newEmployee);
+    io.to('administrators').emit('employee:status_updated', newEmployee);
     res.json({ db: store.db, issuedCredentials });
   });
 
@@ -3461,7 +3056,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('employee:status_updated', emp);
+    io.to('administrators').emit('employee:status_updated', emp);
     res.json(store.db);
   });
 
@@ -3489,7 +3084,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('employee:status_updated', { employeeId: deleted.id, status: 'Offline', isDeleted: true });
+    io.to('administrators').emit('employee:status_updated', { employeeId: deleted.id, status: 'Offline', isDeleted: true });
     res.json(store.db);
   });
 
@@ -3690,7 +3285,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('agent:connection_changed', dev);
+    io.to('administrators').emit('agent:connection_changed', dev);
     res.json({
       db: store.db,
       rotatedSecret,
@@ -3723,7 +3318,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('agent:connection_changed', dev);
+    io.to('administrators').emit('agent:connection_changed', dev);
     res.json(store.db);
   });
 
@@ -3789,7 +3384,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('agent:connection_changed', dev);
+    io.to('administrators').emit('agent:connection_changed', dev);
 
     res.json({
       deviceId: dev.id,
@@ -4008,15 +3603,15 @@ async function startServer() {
           isDemoRecord: false,
         };
         store.db.activityEvents.unshift(newEv);
-        io.emit('activity:event_created', newEv);
+        io.to('administrators').emit('activity:event_created', newEv);
       }
 
-      io.emit('employee:status_updated', emp);
-      io.emit('session:updated', ws);
+      io.to('administrators').emit('employee:status_updated', emp);
+      io.to('administrators').emit('session:updated', ws);
     }
 
     persist();
-    io.emit('agent:connection_changed', dev);
+    io.to('administrators').emit('agent:connection_changed', dev);
     res.json({
       ok: true,
       idleThresholdSeconds: store.db.organization.idleThresholdSeconds,
@@ -4047,7 +3642,7 @@ async function startServer() {
       activeSession.lastFrameDataUrl = frameDataUrl;
     }
     persist();
-    io.emit('monitoring:session_updated', activeSession);
+    io.to('administrators').emit('monitoring:session_updated', activeSession);
     res.json({ ok: true, timestamp: now });
   });
 
@@ -4158,7 +3753,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('app_usage:updated', { categoryId: cat.id });
+    io.to('administrators').emit('app_usage:updated', { categoryId: cat.id });
     res.json(store.db);
   });
 
@@ -4200,7 +3795,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('app_usage:updated', { categoryId: cat.id, deleted: true });
+    io.to('administrators').emit('app_usage:updated', { categoryId: cat.id, deleted: true });
     res.json(store.db);
   });
 
@@ -4409,7 +4004,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('monitoring:session_updated', session);
+    io.to('administrators').emit('monitoring:session_updated', session);
     res.json({ session, db: store.db });
   });
 
@@ -4453,7 +4048,7 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('monitoring:session_updated', session);
+    io.to('administrators').emit('monitoring:session_updated', session);
     res.json(store.db);
   });
 
@@ -4464,7 +4059,7 @@ async function startServer() {
       session.lastFrameDataUrl = frameDataUrl;
       session.lastFrameAt = new Date().toISOString();
       persist();
-      io.emit('monitoring:session_updated', session);
+      io.to('administrators').emit('monitoring:session_updated', session);
     }
     res.json({ success: true });
   });
@@ -4582,6 +4177,7 @@ async function startServer() {
       demoDataLoaded: false,
     };
 
+    revokeSessions();
     // Ensure no device falsely claims to be online upon restore
     store.db.devices.forEach((d) => {
       d.isOnline = false;
@@ -4596,12 +4192,12 @@ async function startServer() {
       req.ip
     );
     persist();
-    io.emit('state:refreshed', store.db);
+    io.to('administrators').emit('state:refreshed', store.db);
     res.json(store.db);
   });
 
   // Factory Reset / Clear All Database & Workspace Data
-  app.post('/api/database/factory-reset', (req, res) => {
+  app.post('/api/database/factory-reset', requireAdminAuth, requireOwner, (req, res) => {
     const now = new Date().toISOString();
     const org = createBaseOrganization();
     org.id = `org_${Date.now()}`;
@@ -4638,12 +4234,11 @@ async function startServer() {
     };
     store.credentials = [];
     store.deviceCredentials = [];
-    (store as any).sessions = [];
-    activeSessions.clear();
+    revokeSessions();
     activeLanSessions.clear();
     saveDatabaseToDiskSync(store);
-    io.emit('state:refreshed', store.db);
-    io.emit('database:reset', { success: true });
+    io.to('administrators').emit('state:refreshed', store.db);
+    io.to('administrators').emit('database:reset', { success: true });
     console.log('[Database] Workspace factory reset executed. All records cleared.');
     res.json({ success: true, message: 'All workspace data, employees, and sessions have been reset.' });
   });

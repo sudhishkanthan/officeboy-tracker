@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Lock,
   User,
@@ -19,7 +19,6 @@ import {
   PlusCircle,
   BadgeCheck,
   Award,
-  Trash2,
   ExternalLink,
   Users,
   Check,
@@ -33,10 +32,7 @@ import {
   generateCompanyCodeFromName,
 } from '../utils/license';
 import {
-  syncCompanyToFirebase,
-  addCompanyMemberToFirebase,
   authenticateEmployeeViaFirebase,
-  findCompanyByAdminEmail,
 } from '../services/firebase';
 
 export interface SavedUserProfile {
@@ -65,10 +61,11 @@ export const getSavedUserProfile = (): SavedUserProfile | null => {
       localStorage.removeItem(SAVED_PROFILE_KEY);
       return null;
     }
-    // Filter out any stale legacy company codes
-    if (parsed.companyCode === 'SWOR-6156' || parsed.companyName?.toUpperCase() === 'SRA') {
-      localStorage.removeItem(SAVED_PROFILE_KEY);
-      return null;
+    if (parsed.role === 'admin') {
+      delete parsed.password;
+      delete parsed.adminToken;
+      delete parsed.adminUser;
+      localStorage.setItem(SAVED_PROFILE_KEY, JSON.stringify(parsed));
     }
     return parsed;
   } catch {
@@ -181,7 +178,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   // - 'welcome': Returns to personalized "Welcome Back [Name]! -> Get Started" card (if savedProfile exists)
   //              OR Landing Screen with "Sign In" vs "Create New Company" (if no savedProfile)
   // - 'signin': Employee or Admin credentials login
-  // - 'create_company': Two-step wizard (Step 1: Google Sign-Up -> Step 2: Company Setup & License)
+  // - 'create_company': Two-step wizard (Step 1: Email Sign-Up -> Step 2: Company Setup & License)
   const [viewMode, setViewMode] = useState<'welcome' | 'signin' | 'create_company'>(() => {
     if (isQuickToggle) return 'signin';
     return 'welcome';
@@ -210,7 +207,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
   // Create Company Wizard state
   const [createStep, setCreateStep] = useState<1 | 2>(1);
-  const [verifiedGoogleAdmin, setVerifiedGoogleAdmin] = useState<{
+  const [setupAdmin, setSetupAdmin] = useState<{
     email: string;
     name: string;
     uid?: string;
@@ -226,18 +223,9 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
   // Legacy data summary (from disk)
   const [legacySummary, setLegacySummary] = useState<LegacySummary | null>(null);
-  const [clearingLegacy, setClearingLegacy] = useState(false);
-  const [clearLegacySuccess, setClearLegacySuccess] = useState<string | null>(null);
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
 
-  // Browser Google Auth Modal & Polling state
-  const [waitingBrowserAuth, setWaitingBrowserAuth] = useState(false);
-  const [browserSessionId, setBrowserSessionId] = useState<string | null>(null);
-  const [browserAuthUrl, setBrowserAuthUrl] = useState<string | null>(null);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [googleError, setGoogleError] = useState<string | null>(null);
-  const [manualGoogleEmail, setManualGoogleEmail] = useState('');
-  const browserPollTimerRef = useRef<any>(null);
+  const [setupEmail, setSetupEmail] = useState('');
 
   // One-Click "Get Started" auto sign-in loading state
   const [autoStarting, setAutoStarting] = useState(false);
@@ -278,15 +266,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     loadLegacy();
   }, [getCandidateServerUrls]);
 
-  // Clean up browser poll interval on unmount
-  useEffect(() => {
-    return () => {
-      if (browserPollTimerRef.current) {
-        clearInterval(browserPollTimerRef.current);
-      }
-    };
-  }, []);
-
   // Update company code input when typing in employee form
   const handleEmpCompanyCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.toUpperCase();
@@ -308,6 +287,12 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   // -------------------------------------------------------------
   const handleGetStarted = async () => {
     if (!savedProfile) return;
+    if (savedProfile.role === 'admin') {
+      setAdminUsernameOrEmail(savedProfile.usernameOrEmail);
+      setSigninTab('admin');
+      setViewMode('signin');
+      return;
+    }
     setAutoStarting(true);
     setAutoStartError(null);
 
@@ -363,47 +348,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               });
 
               await onEmployeeLoginSuccess(sessionData);
-              loginDone = true;
-              break;
-            }
-          }
-        } else if (savedProfile.role === 'admin') {
-          // Admin auto-sign in (try username/password first, then google-login if email)
-          let res = await fetchWithTimeout(`${server}/api/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              username: savedProfile.usernameOrEmail,
-              password: savedProfile.password || '2566',
-            }),
-          }, 3500);
-
-          let data = res.ok ? await res.json().catch(() => ({})) : null;
-
-          if ((!res.ok || !data?.token) && savedProfile.usernameOrEmail.includes('@')) {
-            res = await fetchWithTimeout(`${server}/api/auth/google-login`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: savedProfile.usernameOrEmail,
-                name: savedProfile.displayName,
-                companyCode: savedProfile.companyCode,
-                companyName: savedProfile.companyName,
-              }),
-            }, 3500);
-            data = res.ok ? await res.json().catch(() => ({})) : null;
-          }
-
-          if (res.ok && data?.token && data?.adminUser) {
-            saveUserProfile({
-              ...savedProfile,
-              serverUrl: server,
-              adminToken: data.token,
-              adminUser: data.adminUser,
-            });
-
-            const entered = await onAdminLoginSuccess(data.token, data.adminUser);
-            if (entered !== false) {
               loginDone = true;
               break;
             }
@@ -464,13 +408,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
         } else if (!loginDone) {
           setAutoStartError('Unable to auto-connect to workplace host or cloud. Please check your internet connection.');
         }
-      } else if (savedProfile.role === 'admin' && savedProfile.adminToken && savedProfile.adminUser) {
-        const entered = await onAdminLoginSuccess(savedProfile.adminToken, savedProfile.adminUser);
-        if (entered !== false) {
-          loginDone = true;
-        } else {
-          setAutoStartError('Your administrator session expired. Please click "Switch account" below and sign in again.');
-        }
       } else {
         setAutoStartError('Unable to auto-connect to workplace host. Please verify connection or sign in manually.');
       }
@@ -479,136 +416,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     setAutoStarting(false);
   };
 
-  // -------------------------------------------------------------
-  // ACTION: Clear Old / Legacy Data from Previous Installations
-  // -------------------------------------------------------------
-  const handleClearLegacyData = async () => {
-    if (!window.confirm('Are you sure you want to completely clear all previous installation data? This will reset all old company codes and staff records for a completely fresh start.')) {
-      return;
-    }
 
-    setClearingLegacy(true);
-    setClearLegacySuccess(null);
-    const candidates = getCandidateServerUrls();
-
-    for (const server of candidates) {
-      try {
-        const res = await fetchWithTimeout(`${server}/api/company/clear-legacy`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-        }, 3000);
-        if (res.ok) {
-          setLegacySummary(null);
-          setSelectedStaffIds([]);
-          clearSavedUserProfile();
-          setSavedProfile(null);
-          setClearLegacySuccess('Old installation data cleared successfully! You can now create a fresh company.');
-          break;
-        }
-      } catch { }
-    }
-    setClearingLegacy(false);
-  };
-
-  // -------------------------------------------------------------
-  // ACTION: Step 1 Google Sign-Up for Company Creation (In Default Browser)
-  // -------------------------------------------------------------
-  const handleStartGoogleSignUp = async () => {
-    setGoogleLoading(true);
-    setGoogleError(null);
-
-    const sessionId = 'gauth_create_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
-    setBrowserSessionId(sessionId);
-
-    let targetServer = 'http://127.0.0.1:3000';
-    if (window.electronAPI?.getServerUrl) {
-      try {
-        const url = await window.electronAPI.getServerUrl();
-        if (url) targetServer = url;
-      } catch { }
-    } else if (window.electronAPI?.getServerPort) {
-      try {
-        const port = await window.electronAPI.getServerPort();
-        if (port) targetServer = `http://127.0.0.1:${port}`;
-      } catch { }
-    }
-
-    const authUrl = `${targetServer}/auth/google?session_id=${sessionId}`;
-    setBrowserAuthUrl(authUrl);
-    setWaitingBrowserAuth(true);
-
-    try {
-      if (window.electronAPI?.openExternal) {
-        await window.electronAPI.openExternal(authUrl);
-      } else {
-        window.open(authUrl, '_blank');
-      }
-    } catch (err) {
-      console.warn('[Google Auth] Browser launch error:', err);
-    }
-
-    if (browserPollTimerRef.current) {
-      clearInterval(browserPollTimerRef.current);
-    }
-
-    const pollInterval = setInterval(async () => {
-      try {
-        const res = await fetchWithTimeout(`${targetServer}/api/auth/google/status?session_id=${sessionId}`, {}, 1500);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'success' && data.user) {
-            clearInterval(pollInterval);
-            browserPollTimerRef.current = null;
-            setWaitingBrowserAuth(false);
-            setGoogleLoading(false);
-
-            const user = data.user;
-            const derivedName = user.name || user.email.split('@')[0];
-            setVerifiedGoogleAdmin({
-              email: user.email,
-              name: derivedName,
-              uid: user.uid,
-            });
-
-            if (!createCompanyName.trim()) {
-              setCreateCompanyName(`${derivedName}'s Organization`);
-              setCreateCompanyCode(generateCompanyCodeFromName(derivedName || 'OBSS'));
-            }
-
-            // Immediately proceed to Step 2
-            setCreateStep(2);
-          }
-        }
-      } catch { }
-    }, 1000);
-
-    browserPollTimerRef.current = pollInterval;
-  };
-
-  // Fallback: Confirm manual Google email in Step 1
-  const handleConfirmManualGoogleEmail = () => {
-    if (!manualGoogleEmail.trim() || !manualGoogleEmail.includes('@')) {
-      setGoogleError('Please enter a valid Google email address.');
-      return;
-    }
-    const cleanEmail = manualGoogleEmail.trim().toLowerCase();
-    const derivedName = cleanEmail.split('@')[0].replace(/\./g, ' ');
-    setVerifiedGoogleAdmin({
-      email: cleanEmail,
-      name: derivedName,
-    });
-    if (!createCompanyName.trim()) {
-      setCreateCompanyName(`${derivedName}'s Organization`);
-      setCreateCompanyCode(generateCompanyCodeFromName(derivedName || 'OBSS'));
-    }
-    if (browserPollTimerRef.current) {
-      clearInterval(browserPollTimerRef.current);
-      browserPollTimerRef.current = null;
-    }
-    setWaitingBrowserAuth(false);
-    setGoogleLoading(false);
-    setCreateStep(2);
-  };
 
   // -------------------------------------------------------------
   // ACTION: Step 2 Submit Company Creation & Cloud Sync
@@ -618,8 +426,8 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     setCreateLoading(true);
     setCreateError(null);
 
-    if (!verifiedGoogleAdmin) {
-      setCreateError('Please sign up with your Google Administrator account first.');
+    if (!setupAdmin) {
+      setCreateError('Provide an administrator email first.');
       setCreateStep(1);
       setCreateLoading(false);
       return;
@@ -644,9 +452,12 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       setCreateLoading(false);
       return;
     }
-
-    const candidates = getCandidateServerUrls();
-    let created = false;
+    if (createAdminPassword.length < 12 || createAdminPassword.trim() !== createAdminPassword) {
+      setCreateError('Use at least 12 characters without leading or trailing spaces.');
+      setCreateLoading(false);
+      return;
+    }
+    const candidates = [window.location.origin];
 
     for (const server of candidates) {
       try {
@@ -657,10 +468,10 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             licenseNumber: createLicenseKey.trim().toUpperCase(),
             companyName: createCompanyName.trim(),
             companyCode: createCompanyCode.trim().toUpperCase() || generateCompanyCodeFromName(createCompanyName),
-            adminName: verifiedGoogleAdmin.name,
-            adminEmail: verifiedGoogleAdmin.email,
-            adminUsername: verifiedGoogleAdmin.email.split('@')[0].toLowerCase(),
-            adminPassword: createAdminPassword.trim() || 'Admin@123',
+            adminName: setupAdmin.name,
+            adminEmail: setupAdmin.email,
+            adminUsername: setupAdmin.email.split('@')[0].toLowerCase(),
+            adminPassword: createAdminPassword,
             syncOldEmployees: selectedStaffIds.length > 0,
             selectedEmployeeIds: selectedStaffIds,
           }),
@@ -668,42 +479,15 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
         if (res.ok) {
           const data = await res.json();
-          created = true;
 
-          // Sync organization and admin member to Google Firebase Cloud
-          try {
-            await syncCompanyToFirebase({
-              companyCode: data.companyCode,
-              companyName: data.companyName,
-              adminEmail: verifiedGoogleAdmin.email,
-              adminName: verifiedGoogleAdmin.name,
-              licenseKey: licenseCheck.details.key,
-              licenseTier: licenseCheck.details.tier,
-            });
-            await addCompanyMemberToFirebase({
-              companyCode: data.companyCode,
-              companyName: data.companyName,
-              email: verifiedGoogleAdmin.email,
-              name: verifiedGoogleAdmin.name,
-              role: 'admin',
-              designation: 'Administrator',
-            });
-          } catch (cloudErr) {
-            console.warn('[Firebase Cloud Sync Notice]', cloudErr);
-          }
-
-          // Save active profile for 1-Click "Get Started"
           saveUserProfile({
             role: 'admin',
-            displayName: verifiedGoogleAdmin.name,
-            usernameOrEmail: verifiedGoogleAdmin.email,
-            password: createAdminPassword.trim() || 'Admin@123',
+            displayName: setupAdmin.name,
+            usernameOrEmail: setupAdmin.email,
             companyCode: data.companyCode,
             companyName: data.companyName,
             serverUrl: server,
             designation: 'Administrator',
-            adminToken: data.token,
-            adminUser: data.adminUser,
           });
 
           await onAdminLoginSuccess(data.token, data.adminUser);
@@ -717,9 +501,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       }
     }
 
-    if (!created && !createError) {
-      setCreateError('Could not reach workplace host to create organization.');
-    }
     setCreateLoading(false);
   };
 
@@ -816,7 +597,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     }
 
     // -------------------------------------------------------------
-    // HYBRID CLOUD FALLBACK: Connect via Google Firebase Cloud
+    // HYBRID CLOUD FALLBACK: Connect via Firebase Cloud
     // Enables employees on DIFFERENT LAN / Wi-Fi to sign in from anywhere!
     // -------------------------------------------------------------
     if (!success) {
@@ -880,7 +661,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     setAdminLoginError(null);
 
     const user = adminUsernameOrEmail.trim();
-    const pass = adminPassword.trim();
+    const pass = adminPassword;
 
     if (!user || !pass) {
       setAdminLoginError('Please enter administrator username/email and password.');
@@ -888,8 +669,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       return;
     }
 
-    const candidates = getCandidateServerUrls();
-    let success = false;
+    const candidates = [window.location.origin];
 
     for (const server of candidates) {
       try {
@@ -904,19 +684,15 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
         if (res.ok) {
           const data = await res.json();
-          success = true;
 
           saveUserProfile({
             role: 'admin',
             displayName: data.adminUser.name,
             usernameOrEmail: user,
-            password: pass,
             companyCode: connectedCompany?.companyCode || 'ADMIN',
             companyName: connectedCompany?.companyName || 'Company Portal',
             serverUrl: server,
             designation: 'Administrator',
-            adminToken: data.token,
-            adminUser: data.adminUser,
           });
 
           await onAdminLoginSuccess(data.token, data.adminUser);
@@ -930,209 +706,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       }
     }
 
-    if (!success && !adminLoginError) {
-      setAdminLoginError('Could not reach administrator host.');
-    }
     setAdminLoginLoading(false);
-  };
-
-  // -------------------------------------------------------------
-  // ACTION: Admin Google Sign-In (Default Browser)
-  // -------------------------------------------------------------
-  const handleAdminGoogleSignIn = async () => {
-    setGoogleLoading(true);
-    setGoogleError(null);
-
-    const sessionId = 'gauth_admin_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
-    setBrowserSessionId(sessionId);
-
-    let targetServer = 'http://127.0.0.1:3000';
-    if (window.electronAPI?.getServerUrl) {
-      try {
-        const url = await window.electronAPI.getServerUrl();
-        if (url) targetServer = url;
-      } catch { }
-    }
-
-    const authUrl = `${targetServer}/auth/google?session_id=${sessionId}`;
-    setBrowserAuthUrl(authUrl);
-    setWaitingBrowserAuth(true);
-
-    try {
-      if (window.electronAPI?.openExternal) {
-        await window.electronAPI.openExternal(authUrl);
-      } else {
-        window.open(authUrl, '_blank');
-      }
-    } catch { }
-
-    if (browserPollTimerRef.current) {
-      clearInterval(browserPollTimerRef.current);
-    }
-
-    const pollInterval = setInterval(async () => {
-      try {
-        const res = await fetchWithTimeout(`${targetServer}/api/auth/google/status?session_id=${sessionId}`, {}, 1500);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'success' && data.user) {
-            clearInterval(pollInterval);
-            browserPollTimerRef.current = null;
-            setWaitingBrowserAuth(false);
-            setGoogleLoading(false);
-
-            // Attempt login via verified Google email
-            const loginRes = await fetchWithTimeout(`${targetServer}/api/auth/google-login`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: data.user.email,
-                name: data.user.name,
-                googleUid: data.user.uid,
-              }),
-            }, 3000);
-
-            if (loginRes.ok) {
-              const loginData = await loginRes.json();
-              saveUserProfile({
-                role: 'admin',
-                displayName: loginData.adminUser.name,
-                usernameOrEmail: data.user.email,
-                companyCode: loginData.companyCode || 'ADMIN',
-                companyName: loginData.companyName || 'Company Portal',
-                serverUrl: targetServer,
-                designation: 'Administrator',
-                adminToken: loginData.token,
-                adminUser: loginData.adminUser,
-              });
-              await onAdminLoginSuccess(loginData.token, loginData.adminUser);
-            } else {
-              // Cloud Fallback: Check if this Google user owns a company in Firebase Cloud!
-              try {
-                const comp = await findCompanyByAdminEmail(data.user.email);
-                if (comp) {
-                  const cloudAdminUser: AdminUser = {
-                    id: `admin_cloud_${comp.companyCode}`,
-                    organizationId: comp.companyCode,
-                    username: data.user.email.split('@')[0],
-                    email: data.user.email,
-                    name: data.user.name || comp.adminName,
-                    role: 'SUPER_ADMIN',
-                    isActive: true,
-                    lastLoginAt: new Date().toISOString(),
-                    createdAt: new Date().toISOString(),
-                  };
-                  const cloudToken = `obt_sess_cloud_${Date.now()}`;
-                  saveUserProfile({
-                    role: 'admin',
-                    displayName: cloudAdminUser.name,
-                    usernameOrEmail: data.user.email,
-                    companyCode: comp.companyCode,
-                    companyName: comp.companyName,
-                    serverUrl: 'https://firebase.google.com',
-                    designation: 'Administrator',
-                    adminToken: cloudToken,
-                    adminUser: cloudAdminUser,
-                  });
-                  await onAdminLoginSuccess(cloudToken, cloudAdminUser);
-                  return;
-                }
-              } catch (cloudErr) {
-                console.warn('[Cloud Admin Lookup]', cloudErr);
-              }
-
-              const errJson = await loginRes.json().catch(() => ({}));
-              setAdminLoginError(errJson.error || `No administrator account bound to Google email "${data.user.email}".`);
-            }
-          }
-        }
-      } catch { }
-    }, 1000);
-
-    browserPollTimerRef.current = pollInterval;
-  };
-
-  // -------------------------------------------------------------
-  // RENDER: Browser Google Auth Waiting Modal
-  // -------------------------------------------------------------
-  const renderBrowserAuthModal = () => {
-    if (!waitingBrowserAuth) return null;
-    return (
-      <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-md w-full p-6 text-center space-y-4">
-          <div className="w-14 h-14 mx-auto rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center">
-            <svg className="w-7 h-7" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-            </svg>
-          </div>
-
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              Google Sign-In Opened in Browser
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Please complete the Google authentication in your default web browser. This window will automatically resume once verified.
-            </p>
-          </div>
-
-          <div className="flex items-center justify-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-400 py-2">
-            <RefreshCw className="w-4 h-4 animate-spin" />
-            Waiting for browser verification...
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Or confirm your Google Email directly:
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="email"
-                placeholder="admin@gmail.com"
-                value={manualGoogleEmail}
-                onChange={(e) => setManualGoogleEmail(e.target.value)}
-                className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white"
-              />
-              <button
-                type="button"
-                onClick={handleConfirmManualGoogleEmail}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs cursor-pointer"
-              >
-                Confirm
-              </button>
-            </div>
-          </div>
-
-          <div className="flex justify-between items-center pt-2">
-            {browserAuthUrl && (
-              <button
-                type="button"
-                onClick={() => window.open(browserAuthUrl, '_blank')}
-                className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-              >
-                <ExternalLink className="w-3 h-3" /> Reopen Browser
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (browserPollTimerRef.current) {
-                  clearInterval(browserPollTimerRef.current);
-                  browserPollTimerRef.current = null;
-                }
-                setWaitingBrowserAuth(false);
-                setGoogleLoading(false);
-              }}
-              className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer ml-auto"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   };
 
   // -------------------------------------------------------------
@@ -1239,13 +813,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           </p>
         </div>
 
-        {clearLegacySuccess && (
-          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{clearLegacySuccess}</span>
-          </div>
-        )}
-
         <div className="grid grid-cols-1 gap-3.5">
           {/* Card 1: Sign In */}
           <button
@@ -1290,7 +857,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Sign up via Google, activate product license & sync staff
+                  Set up a local administrator and activate your license
                 </div>
               </div>
             </div>
@@ -1308,20 +875,9 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                   Previous Installation Data Found
                 </div>
                 <div className="text-[11px] text-amber-700 dark:text-amber-300/80 mt-0.5">
-                  Detected {legacySummary.employees?.length || 0} previous staff members from "{legacySummary.oldCompanyName || 'Previous Workplace'}". You can sync them when creating a new company, or clear them now.
+                  Detected {legacySummary.employees?.length || 0} previous staff members from "{legacySummary.oldCompanyName || 'Previous Workplace'}". You can sync them when creating a new company.
                 </div>
               </div>
-            </div>
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleClearLegacyData}
-                disabled={clearingLegacy}
-                className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{clearingLegacy ? 'Clearing...' : 'Clear Old Data (Fresh Start)'}</span>
-              </button>
             </div>
           </div>
         )}
@@ -1343,7 +899,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   };
 
   // -------------------------------------------------------------
-  // VIEW: 2. Create New Company Wizard (Step 1: Google -> Step 2: Form)
+  // VIEW: 2. Create New Company Wizard (Step 1: Email -> Step 2: Form)
   // -------------------------------------------------------------
   const renderCreateCompanyView = () => {
     return (
@@ -1371,7 +927,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                 : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                 }`}
             >
-              Step 1: Google
+              Step 1: Email
             </span>
             <span className="text-slate-300">→</span>
             <span
@@ -1392,52 +948,28 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           </div>
         )}
 
-        {/* STEP 1: Google Administrator Sign-Up First */}
         {createStep === 1 && (
-          <div className="space-y-5 py-2 text-center">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center">
-              <svg className="w-8 h-8" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-              </svg>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                Sign Up with Google Administrator
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-                Every organization is verified and synced to an administrator's Google account in Firebase Cloud. Sign up first to unlock company setup.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleStartGoogleSignUp}
-              disabled={googleLoading}
-              className="w-full py-3.5 px-4 rounded-xl text-sm font-extrabold border-2 border-slate-300 dark:border-slate-700 hover:border-blue-500 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800 text-slate-800 dark:text-white shadow-md transition-all cursor-pointer flex items-center justify-center gap-3"
-            >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-              </svg>
-              <span>{googleLoading ? 'Opening Default Browser...' : 'Sign Up with Google (Default Browser)'}</span>
-            </button>
-
-            <div className="pt-2 text-[11px] text-slate-400">
-              Opens your default browser for official Google verification
-            </div>
-          </div>
+          <form className="space-y-4" onSubmit={event => {
+            event.preventDefault();
+            const email = setupEmail.trim().toLowerCase();
+            setSetupAdmin({ email, name: email.split('@')[0] });
+            setCreateError(null);
+            setCreateStep(2);
+          }}>
+            <label className="block">Administrator email
+              <input type="email" required value={setupEmail} autoComplete="username"
+                onChange={e => setSetupEmail(e.target.value)}
+                className="w-full mt-2 rounded-lg border p-3 bg-transparent" />
+            </label>
+            <p className="text-xs">Complete setup on the computer hosting your workspace.</p>
+            <button type="submit" className="w-full bg-blue-600 text-white rounded-lg p-3">Continue</button>
+          </form>
         )}
 
         {/* STEP 2: Company Setup & License Form */}
-        {createStep === 2 && verifiedGoogleAdmin && (
+        {createStep === 2 && setupAdmin && (
           <form onSubmit={handleCreateCompanySubmit} className="space-y-4">
-            {/* Verified Google Admin Banner */}
+            {/* Verified Local Admin Banner */}
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-full bg-emerald-500 text-white font-bold text-xs flex items-center justify-center">
@@ -1445,10 +977,10 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                    Verified Google Administrator
+                    Administrator
                   </div>
                   <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
-                    {verifiedGoogleAdmin.name} ({verifiedGoogleAdmin.email})
+                    {setupAdmin.name} ({setupAdmin.email})
                   </div>
                 </div>
               </div>
@@ -1534,13 +1066,13 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             {/* Admin Password (for offline local fallback) */}
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Administrator Password * <span className="text-[10px] text-slate-400 font-normal">(Local fallback)</span>
+                Administrator Password * <span className="text-[10px] text-slate-400 font-normal">(12 characters minimum)</span>
               </label>
               <div className="relative">
                 <input
                   type={showCreateAdminPassword ? 'text' : 'password'}
                   required
-                  placeholder="Create admin password"
+                  minLength={12} maxLength={256} placeholder="Create admin password"
                   value={createAdminPassword}
                   onChange={(e) => setCreateAdminPassword(e.target.value)}
                   className="w-full px-3 py-2 pr-10 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
@@ -1783,7 +1315,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                 Administrator Portal Sign-In
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Sign in using your verified Google Administrator account or offline credentials
+                Sign in with your administrator username or email and password.
               </p>
             </div>
 
@@ -1794,31 +1326,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               </div>
             )}
 
-            {/* Primary Google Administrator Sign-In */}
-            <button
-              type="button"
-              onClick={handleAdminGoogleSignIn}
-              disabled={googleLoading}
-              className="w-full py-3 px-4 rounded-xl text-xs font-extrabold border-2 border-slate-300 dark:border-slate-700 hover:border-blue-500 bg-white dark:bg-slate-900 hover:bg-blue-50/50 dark:hover:bg-slate-800 text-slate-800 dark:text-white shadow-xs transition-all cursor-pointer flex items-center justify-center gap-2.5"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-              </svg>
-              <span>{googleLoading ? 'Opening Default Browser...' : 'Sign In with Google (Default Browser)'}</span>
-            </button>
-
-            <div className="relative flex py-1 items-center">
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
-              <span className="flex-shrink mx-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                Or Admin Password
-              </span>
-              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
-            </div>
-
-            {/* Offline Credentials Fallback */}
             <form onSubmit={handleAdminLoginSubmit} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1952,8 +1459,6 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
         <span>Cloud & Local LAN Unified Architecture</span>
       </div>
 
-      {/* Render Browser Google Auth Modal if waiting */}
-      {renderBrowserAuthModal()}
     </div>
   );
 };

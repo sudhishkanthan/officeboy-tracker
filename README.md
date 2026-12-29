@@ -11,9 +11,11 @@
 ### Admin Access
 - Dedicated administrator sign-in using **username and password** (`POST /api/auth/login`).
 - Passwords are salted and hashed using `crypto.scryptSync` and verified via constant-time `crypto.timingSafeEqual`.
-- Default initial bootstrap Super Admin credentials:
-  - **Username**: `admin`
-  - **Password**: `Admin@123`
+- On an empty installation, open the local server at http://127.0.0.1:3000 and choose **Create New Company**. Supply your email, license and a unique password of 12–256 characters. Complete setup before enabling any proxy or LAN deployment.
+- Existing administrators use their exact username or email and password. Google, PIN, host codes and default passwords cannot establish administrator sessions. Sessions expire after the configured duration even with background polling. Restarting signs everyone out of the admin dashboard.
+- Before upgrading, verify that a named, active super administrator has a unique password. Review any accounts inherited from older installations.
+- For offline recovery, stop the server, back up all data directories and use Node 24 or later on the host. Pipe one new password from a protected prompt into `node scripts/recover-admin.mjs "<absolute primary JSON path>" "<active admin email>"`. Never put the password on the command line. Restart and verify access. Recovery requires an existing unique active administrator email and never changes roles.
+- Run `node tests/admin-auth.mjs` and `node tests/storage-startup.mjs` on a development machine.
 
 ### Windows Computer Enrollment & Revocable Device Credentials
 - Every employee's Windows computer is registered with a unique **Device ID** (`WIN-WS-101`), a one-time **Enrollment Token** (`obt_enroll_...`), and a revocable **Device Secret** (`obt_sec_...`).
@@ -65,8 +67,3 @@ npm run electron:prod
 npm run dev
 # Open http://localhost:3000 in your browser
 ```
-
-### Default Credentials
-- **Username**: `admin`
-- **Password**: `Admin@123`
-

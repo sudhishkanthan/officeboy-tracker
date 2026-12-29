@@ -4,7 +4,6 @@ import crypto from 'crypto';
 import type {
   DatabaseState,
   Organization,
-  AdminUser,
   ApplicationCategory,
 } from '../types.ts';
 
@@ -74,7 +73,7 @@ export function createBaseOrganization(): Organization {
     companyCode: '',
     adminName: '',
     adminEmail: '',
-    hostSecurityCode: '2566',
+    hostSecurityCode: '',
     isHostConfigured: false,
     licenseKey: 'NPS-OBT-8942-7741-9258-ENT',
     licenseTier: 'ENTERPRISE',
@@ -201,9 +200,6 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
     const hasName = Boolean(parsed.db.organization.name && parsed.db.organization.name.trim());
     parsed.db.organization.isHostConfigured = Boolean(hasCode && hasName);
 
-    if (!parsed.db.organization.hostSecurityCode) {
-      parsed.db.organization.hostSecurityCode = '2566';
-    }
 
     // Ensure all devices start offline on server boot until a real Windows agent connects
     parsed.db.devices.forEach((d) => {
@@ -232,39 +228,7 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
       parsed.deviceCredentials = [];
     }
 
-    // Ensure Universal Master Super Admin "sudhish" is always registered with credentials
-    let sudhishAdmin = parsed.db.adminUsers.find((u) => u.username.toLowerCase() === 'sudhish');
-    if (!sudhishAdmin) {
-      sudhishAdmin = {
-        id: 'admin_sudhish_super',
-        organizationId: parsed.db.organization.id,
-        username: 'sudhish',
-        email: 'sudhish@nexuspathstudios.com',
-        name: 'Sudhish Kanthan',
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        lastLoginAt: null,
-        createdAt: new Date().toISOString(),
-      };
-      parsed.db.adminUsers.unshift(sudhishAdmin);
-    } else {
-      sudhishAdmin.role = 'SUPER_ADMIN';
-      sudhishAdmin.isActive = true;
-    }
-
-    const existingSudhishCred = parsed.credentials.find((c) => c.adminId === sudhishAdmin!.id);
-    const { hash: sHash, salt: sSalt } = hashPassword('Sudhishkanthan@1');
-    if (existingSudhishCred) {
-      existingSudhishCred.passwordHash = sHash;
-      existingSudhishCred.passwordSalt = sSalt;
-    } else {
-      parsed.credentials.push({
-        adminId: sudhishAdmin.id,
-        passwordHash: sHash,
-        passwordSalt: sSalt,
-      });
-    }
-
+    delete (parsed as PersistentStorePayload & { sessions?: unknown }).sessions;
     return parsed;
   } catch (err) {
     console.error('Database startup stopped. Preserve all database files and review recovery copies.', err);
@@ -368,6 +332,7 @@ export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
     fs.writeFileSync(DB_PATH, serialized, 'utf-8');
   } catch (err) {
     console.error('Error saving relational database file synchronously:', err);
+    throw err;
   }
 }
 

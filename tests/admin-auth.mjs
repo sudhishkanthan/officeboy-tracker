@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const cwd = process.cwd();
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'obt-admin-'));
+try {
+  process.chdir(root);
+  process.env.OBT_DATA_DIR = root;
+  process.env.APPDATA = path.join(root, 'profile');
+  const { loadDatabaseFromDisk, hashPassword } = await import('../src/server/store.ts');
+  const { adminForPassword, sessionDuration, canInitialize, validNewPassword } = await import('../src/server/admin-auth.ts');
+  const state = loadDatabaseFromDisk();
+  assert(canInitialize(state));
+  assert.equal(state.db.adminUsers.length, 0);
+  assert.equal(sessionDuration(8), 480000);
+  assert.equal(sessionDuration(0), 480 * 60000);
+  assert(!validNewPassword('short'));
+  const password = 'A test phrase only';
+  assert(validNewPassword(password));
+  const { hash, salt } = hashPassword(password);
+  const admin = { id: 'a1', username: 'owner', email: 'owner@example.test', isActive: true, role: 'SUPER_ADMIN' };
+  state.db.adminUsers.push(admin);
+  state.credentials.push({ adminId: admin.id, passwordHash: hash, passwordSalt: salt });
+  state.sessions = [{token:'obsolete'}];
+  const file = path.join(root, 'office-boy-relational-db.json');
+  fs.writeFileSync(file, JSON.stringify(state));
+  const loaded = loadDatabaseFromDisk();
+  assert(!canInitialize(loaded));
+  assert.deepEqual(loaded.credentials, state.credentials);
+  assert.deepEqual(loaded.db.adminUsers, [admin]);
+  assert(!loaded.sessions);
+  assert.equal(adminForPassword(loaded, 'OWNER', password).id, admin.id);
+  assert.equal(adminForPassword(loaded, admin.email, password).id, admin.id);
+  assert(!adminForPassword(loaded, 'own', password));
+  assert(!adminForPassword(loaded, 'owner', 'incorrect'));
+  loaded.db.adminUsers[0].isActive = false;
+  assert(!adminForPassword(loaded, 'owner', password));
+  const replacement = 'Replacement for test only';
+  execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/recover-admin.mjs', import.meta.url)), file, admin.email], {input:replacement});
+  const recovered = loadDatabaseFromDisk();
+  assert(!adminForPassword(recovered, 'owner', password));
+  assert.equal(adminForPassword(recovered, 'owner', replacement).id, admin.id);
+  assert.deepEqual(recovered.db.adminUsers, [admin]);
+  console.log('Admin authentication and offline recovery checks passed.');
+} finally {
+  process.chdir(cwd);
+  fs.rmSync(root, {recursive:true, force:true});
+}

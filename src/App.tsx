@@ -128,13 +128,15 @@ export default function App() {
 
   // Self-Hosted Admin Authentication & Database State
   const [authToken, setAuthToken] = useState<string>(() => {
+    localStorage.removeItem('obt_selfhosted_token');
+    localStorage.removeItem('obt_device_bound_admin');
     if (isExplicitlyLoggedOut || !isSessionStartedInCurrentInstance) return '';
-    const saved = localStorage.getItem('obt_selfhosted_token');
+    const saved = sessionStorage.getItem('obt_selfhosted_token');
     return saved || '';
   });
   const [currentAdmin, setCurrentAdmin] = useState<AdminUser | null>(() => {
     if (isExplicitlyLoggedOut || !isSessionStartedInCurrentInstance) return null;
-    const raw = localStorage.getItem('obt_device_bound_admin');
+    const raw = sessionStorage.getItem('obt_device_bound_admin');
     if (raw) {
       try { return JSON.parse(raw); } catch { return null; }
     }
@@ -455,7 +457,7 @@ export default function App() {
     sessionStorage.removeItem('obt_session_active_confirmed');
     localStorage.setItem('obt_logged_out', 'true');
     localStorage.removeItem('obt_employee_session');
-    localStorage.removeItem('obt_device_bound_admin');
+    sessionStorage.removeItem('obt_device_bound_admin');
     setEmployeeSession(null);
     setShowQuickLogin(false);
     if (window.electronAPI?.setWidgetMode) {
@@ -500,7 +502,7 @@ export default function App() {
 
   // Dedicated Username + Password Login State (No Google / No Firebase)
   const [loginUsername, setLoginUsername] = useState('admin');
-  const [loginPassword, setLoginPassword] = useState('Admin@123');
+  const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
 
@@ -525,7 +527,7 @@ export default function App() {
       }
       const res = await fetch(url, { ...options, headers });
       if (res.status === 401) {
-        localStorage.removeItem('obt_selfhosted_token');
+        sessionStorage.removeItem('obt_selfhosted_token');
         setAuthToken('');
         setCurrentAdmin(null);
         setDb(null);
@@ -581,14 +583,21 @@ export default function App() {
 
     const socket = io({
       transports: ['websocket', 'polling'],
-      auth: { clientType: 'admin' },
+      auth: { clientType: 'admin', token: authToken },
     });
 
     socket.on('connect', () => {
       setSocketConnected(true);
     });
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', reason => {
+      if (reason === 'io server disconnect' && sessionStorage.getItem('obt_selfhosted_token') === authToken) {
+        sessionStorage.removeItem('obt_selfhosted_token');
+        sessionStorage.removeItem('obt_device_bound_admin');
+        setAuthToken('');
+        setCurrentAdmin(null);
+        setDb(null);
+      }
       setSocketConnected(false);
     });
 
@@ -1298,7 +1307,7 @@ export default function App() {
         throw new Error(data.error || 'Invalid administrator username or password.');
       }
       localStorage.removeItem('obt_logged_out');
-      localStorage.setItem('obt_selfhosted_token', data.token);
+      sessionStorage.setItem('obt_selfhosted_token', data.token);
       setAuthToken(data.token);
       setCurrentAdmin(data.adminUser);
     } catch (err) {
@@ -1317,8 +1326,8 @@ export default function App() {
     sessionStorage.removeItem('obt_session_authenticated_date');
     sessionStorage.removeItem('obt_session_active_confirmed');
     localStorage.setItem('obt_logged_out', 'true');
-    localStorage.removeItem('obt_selfhosted_token');
-    localStorage.removeItem('obt_device_bound_admin');
+    sessionStorage.removeItem('obt_selfhosted_token');
+    sessionStorage.removeItem('obt_device_bound_admin');
     localStorage.removeItem('obt_employee_session');
     setAuthToken('');
     setCurrentAdmin(null);
@@ -1725,9 +1734,9 @@ export default function App() {
           sessionStorage.setItem('obt_session_authenticated_date', today);
           sessionStorage.setItem('obt_session_active_confirmed', 'true');
           localStorage.removeItem('obt_logged_out');
-          localStorage.setItem('obt_selfhosted_token', token);
+          sessionStorage.setItem('obt_selfhosted_token', token);
           if (adminUser) {
-            localStorage.setItem('obt_device_bound_admin', JSON.stringify(adminUser));
+            sessionStorage.setItem('obt_device_bound_admin', JSON.stringify(adminUser));
           }
           setLoading(true);
           setAuthToken(token);
