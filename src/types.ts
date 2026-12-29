@@ -194,6 +194,7 @@ export interface WorkSession {
   closeReason?: 'shutdown' | 'end-shift';
   connectionStartedAt?: string;
   lastClientPingAt?: string;
+  lanInput?: { clicks: number; keys: number };
   id: string;
   employeeId: string;
   deviceId: string | null;

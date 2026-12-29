@@ -1,3 +1,4 @@
+import { reconcileInput } from '../src/utils/lan-recovery.ts';
 import { timeTotals } from '../src/utils/time-accounting.ts';
 // Node 24. Exercise the LAN handlers with a controlled clock and in-memory transports.
 import { stripTypeScriptTypes } from 'node:module';
@@ -24,7 +25,7 @@ const routes = new Map();
 let sweep;
 function start() {
   const env = {
-    ...attendance, timeTotals, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
+    ...attendance, reconcileInput, timeTotals, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
     app:{post(paths,...handlers){
       for (const path of [paths].flat()) routes.set(path,(req,res) => {
         const chain = handlers.slice();
@@ -136,6 +137,40 @@ assert.equal(db.attendanceRecords.length,2);
 assert.equal(db.attendanceRecords[1].date,'2026-01-02');
 assert.equal(db.attendanceRecords[1].lastLogoutAt,iso());
 time=Date.parse('2026-01-03T15:30:00Z');
-login();
+const offlineSession = login();
 assert.equal(db.attendanceRecords.length,3);
+time += 180000;
+sweep();
+const sample = {status:'Active',sessionStartedAt:offlineSession,lastPingAt:iso(),
+  durationSeconds:4,activeSeconds:120,idleSeconds:40,breakSeconds:20,
+  lanInput:{clicks:12,keys:25}, mouseClicks:2,keyboardEvents:3,executableName:'editor.exe'};
+send('status',sample);
+const recovered = db.workSessions.find(w => w.connectionStartedAt === offlineSession);
+assert.equal(recovered.activeSeconds,120);
+assert.equal(recovered.idleSeconds,40);
+assert.equal(recovered.breakSeconds,20);
+assert.equal(recovered.mouseEventsCount,12);
+assert.equal(recovered.keyboardEventsCount,25);
+assert.equal(db.applicationUsages.find(u => u.date === recovered.date && u.executableName === 'editor.exe').durationSeconds,4);
+assert(send('status',sample).ignored);
+time += 4000;
+send('status',{...sample,lastPingAt:iso(),mouseClicks:0,keyboardEvents:0});
+assert.equal(recovered.mouseEventsCount,12);
+assert.equal(recovered.keyboardEventsCount,25);
+time += 4000;
+send('status',{...sample,lastPingAt:iso(),lanInput:{clicks:14,keys:35}});
+assert.equal(recovered.mouseEventsCount,14);
+assert.equal(recovered.keyboardEventsCount,35);
+time += 1000;
+const next = login();
+assert.throws(() => send('status',{...sample,lastPingAt:iso()}),/409/);
+time += 4000;
+send('status',{...sample,sessionStartedAt:next,lastPingAt:iso(),lanInput:{clicks:1,keys:1}});
+assert.equal(recovered.mouseEventsCount,15);
+const final = {reason:'shutdown',sessionStartedAt:next,endedAt:iso(),lanInput:{clicks:3,keys:4}};
+assert(send('disconnect',final).confirmed);
+assert(send('disconnect',final).confirmed);
+assert.equal(recovered.mouseEventsCount,17);
+assert.equal(recovered.keyboardEventsCount,39);
+assert.throws(() => send('status',sample),/409/);
 console.log('Attendance and reconnect checks passed.');

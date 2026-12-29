@@ -1,3 +1,4 @@
+import { reconcileInput } from './src/utils/lan-recovery.ts';
 import { timeTotals } from './src/utils/time-accounting.ts';
 import { businessDate, validSchedule } from './src/utils/business-time.ts';
 import { allowLogin, closedShift, disconnect, finishDay, reopenDay, timeoutMs } from './src/server/attendance.ts';
@@ -2192,6 +2193,10 @@ async function startServer() {
       res.status(409).json({ code: 'SHIFT_CLOSED', error: 'Shift closed. Sign in again after admin approval.' });
       return;
     }
+    if (!cloud && req.body.lanInput && !connection) {
+      res.status(409).json({ code: 'SESSION_REPLACED', error: 'This session is no longer current. Sign in again.' });
+      return;
+    }
     const stale = !Number.isFinite(pingMs) || pingMs > nowMs + 5000 || nowMs - pingMs > timeoutMs ||
       (cloud && pingMs <= Date.parse(emp.lastSyncAt || '')) ||
       (!cloud && Number.isFinite(incoming) && incoming <= Date.parse(existing?.lastClientPingAt || '')) ||
@@ -2338,9 +2343,15 @@ async function startServer() {
     if (hasClientBreak) ws.breakSeconds = Math.max(ws.breakSeconds, Math.round(clientBreakSeconds!));
     else if (!cloud && effectiveStatus === 'On Break') ws.breakSeconds += durSec;
     // Delta actually gained on activeSeconds this heartbeat (used to keep Productive/Neutral/Unproductive in sync for BOTH LAN & Firebase!)
-    const activeAppDeltaSec = Math.min(60, Math.max(0, ws.activeSeconds - prevWsActive));
-    ws.mouseEventsCount += clicksCount;
-    ws.keyboardEventsCount += keysCount;
+    // A reconnect can contain hours of work. Attribute only the current sample to the foreground app.
+    const snapshot = !cloud && req.body.lanInput;
+    const activeAppDeltaSec = Math.min(snapshot ? Math.min(5, durSec) : 60, Math.max(0, ws.activeSeconds - prevWsActive));
+    if (snapshot) {
+      reconcileInput(ws, snapshot);
+    } else {
+      ws.mouseEventsCount += clicksCount;
+      ws.keyboardEventsCount += keysCount;
+    }
     if (effectiveLastPingAt > (ws.lastActivityAt || '')) {
       ws.lastActivityAt = effectiveLastPingAt;
     }
@@ -2740,6 +2751,7 @@ async function startServer() {
     if (finished) {
       if (ws) {
         ws.closeReason = reason;
+        reconcileInput(ws, req.body.lanInput);
         for (const key of ['activeSeconds', 'idleSeconds', 'breakSeconds'] as const) {
           const value = req.body[key];
           if (Number.isInteger(value) && value >= 0 && value <= 86400) ws[key] = Math.max(ws[key], value);

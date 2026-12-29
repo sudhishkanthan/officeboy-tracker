@@ -1,3 +1,4 @@
+import { boundedSample, LanRetry } from '../utils/lan-recovery';
 import { businessDate, type Schedule } from '../utils/business-time';
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -97,10 +98,10 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
   // High-reliability telemetry & screen monitoring references
   const isScreenMonitoredRef = useRef(false);
-  const isHeartbeatInFlightRef = useRef(false);
-  const heartbeatStartedAtRef = useRef<number>(0);
+  const lanInput = useRef({ clicks: 0, keys: 0 });
+  const retry = useRef(new LanRetry());
   const lastHeartbeatTimeRef = useRef<number>(Date.now());
-  const pendingDurationRef = useRef<number>(0);
+
   const statusRef = useRef<EmployeeActivityStatus>('Active');
   statusRef.current = status;
   const activeSecondsRef = useRef<number>(0);
@@ -281,6 +282,8 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   useEffect(() => {
     try {
       const todayKey = day;
+      retry.current.reset();
+      lanInput.current = { clicks: 0, keys: 0 };
       const raw = localStorage.getItem(dailyCounterKey);
       activeSecondsRef.current = session.counters?.activeSeconds || 0;
       idleSecondsRef.current = session.counters?.idleSeconds || 0;
@@ -290,6 +293,8 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.date === todayKey) {
+          if (parsed.sessionStartedAt === session.sessionStartedAt && Number.isSafeInteger(parsed.lanInput?.clicks)
+            && Number.isSafeInteger(parsed.lanInput?.keys)) lanInput.current = parsed.lanInput;
           activeSecondsRef.current = Math.max(activeSecondsRef.current, Number(parsed.activeSeconds) || 0);
           idleSecondsRef.current = Math.max(idleSecondsRef.current, Number(parsed.idleSeconds) || 0);
           breakSecondsRef.current = Math.max(breakSecondsRef.current, Number(parsed.breakSeconds) || 0);
@@ -330,7 +335,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
             localStorage.setItem(
               dailyCounterKey,
               JSON.stringify({
-                date: currentDay,
+                date: currentDay, sessionStartedAt: session.sessionStartedAt, lanInput: lanInput.current,
                 activeSeconds: activeSecondsRef.current,
                 idleSeconds: idleSecondsRef.current,
                 breakSeconds: breakSecondsRef.current,
@@ -347,14 +352,13 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
   // Real-time Background Telemetry Heartbeat (Runs every 4 seconds for lively tracking)
   useEffect(() => {
+    let disposed = false;
+    let busy = false;
+    let request: AbortController | undefined;
     const sendHeartbeat = async () => {
+      if (busy || disposed || endingRef.current) return;
+      busy = true;
       const nowCheck = Date.now();
-      if (endingRef.current) return;
-
-      // Prevent permanent deadlock if a network call somehow stalls >8s
-      if (isHeartbeatInFlightRef.current && nowCheck - heartbeatStartedAtRef.current < 8000) return;
-      isHeartbeatInFlightRef.current = true;
-      heartbeatStartedAtRef.current = nowCheck;
       try {
         const nowMs = Date.now();
         // Cap deltaSec at 60s so background CPU spikes never drop work time, while sleep/shutdown gaps never inflate
@@ -362,21 +366,17 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           ? Math.max(1, Math.min(60, Math.round((nowMs - lastHeartbeatTimeRef.current) / 1000)))
           : 4;
         lastHeartbeatTimeRef.current = nowMs;
-        pendingDurationRef.current = Math.min(60, pendingDurationRef.current + deltaSec);
-
-        // Try primary session URL first, fallback to cached host URL from localStorage
-        let targetUrl = activeServerUrlRef.current?.replace(/\/+$/, '') || '';
-        const savedUrl = localStorage.getItem('obt_last_server_url')?.replace(/\/+$/, '');
-        if (!targetUrl && savedUrl) {
-          targetUrl = savedUrl;
-        }
+        const targetUrl = (session.serverUrl || '').replace(/\/+$/, '');
+        const local = targetUrl && !targetUrl.toLowerCase().includes('firebase');
+        const due = local && nowCheck >= retry.current.retryAt;
 
         // Screen frame: ONLY capture if administrative session is active (drops network payload from 2MB to 0KB)
         let frameDataUrl: string | null = null;
         if (isScreenMonitoredRef.current && window.electronAPI?.captureScreenFrame) {
-          frameDataUrl = await window.electronAPI.captureScreenFrame().catch(() => null);
+          frameDataUrl = await boundedSample(window.electronAPI.captureScreenFrame());
         }
 
+        if (disposed || endingRef.current) return;
         if (frameDataUrl) {
           const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
           if (compCode) {
@@ -397,11 +397,15 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
         } | null = null;
 
         if (window.electronAPI?.getSystemTelemetry) {
-          sysTelem = await window.electronAPI.getSystemTelemetry().catch(() => null);
+          sysTelem = await boundedSample(window.electronAPI.getSystemTelemetry());
         }
 
-        const deltaClicks = (sysTelem ? sysTelem.clicks : 0) + localClicksRef.current;
-        const deltaKeys = (sysTelem ? sysTelem.keys : 0) + localKeysRef.current;
+        if (disposed || endingRef.current) return;
+        const status = statusRef.current;
+        const deltaClicks = sysTelem?.clicks ?? localClicksRef.current;
+        const deltaKeys = sysTelem?.keys ?? localKeysRef.current;
+        lanInput.current.clicks += deltaClicks;
+        lanInput.current.keys += deltaKeys;
         localClicksRef.current = 0;
         localKeysRef.current = 0;
 
@@ -474,6 +478,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           employeeCode: session.employeeCode,
           sessionStartedAt: session.sessionStartedAt,
           activeSeconds: activeSecondsRef.current, idleSeconds: idleSecondsRef.current, breakSeconds: breakSecondsRef.current,
+          lanInput: lanInput.current,
           serverUrl: activeServerUrlRef.current || session.serverUrl,
           status: reportStatus,
           activeApp: currentActiveApp,
@@ -481,25 +486,20 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
         });
 
         let localSynced = false;
-        // Skip HTTP POST to firebase.google.com — only send local LAN heartbeats to real LAN servers!
-        const candidates = Array.from(
-          new Set([targetUrl, savedUrl].filter((u): u is string => Boolean(u) && !(u || '').toLowerCase().includes('firebase')))
-        );
-        const durToSend = Math.max(1, Math.min(60, pendingDurationRef.current));
-
-        for (const candidate of candidates) {
-          if (localSynced) break;
+        if (due) {
           const controller = new AbortController();
+          request = controller;
           const fetchTimer = setTimeout(() => controller.abort(), 2500);
           try {
-            const res = await fetch(`${candidate}/api/employee/lan-status`, {
+            const res = await fetch(`${targetUrl}/api/employee/lan-status`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               signal: controller.signal,
               body: JSON.stringify({
                 employeeId: session.id,
                 status: reportStatus,
-                durationSeconds: durToSend,
+                durationSeconds: deltaSec,
+                lanInput: lanInput.current,
                 lastPingAt: new Date(nowCheck).toISOString(),
                 sessionStartedAt: session.sessionStartedAt,
                 activeSeconds: activeSecondsRef.current,
@@ -516,25 +516,25 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
                 source: 'lan',
               }),
             });
+            if (disposed || endingRef.current) return;
             if (res.status === 409) {
               endingRef.current = true;
               onLogout();
               return;
             }
-            if (res.ok) {
-              localSynced = true;
-              pendingDurationRef.current = 0; // Successfully credited accumulated work seconds
-              activeServerUrlRef.current = candidate;
-              localStorage.setItem('obt_last_server_url', candidate);
-
-              const data = await res.json().catch(() => ({}));
-              const monitored = Boolean(data.hasActiveMonitoringSession);
-              isScreenMonitoredRef.current = monitored;
-              setIsScreenMonitored(monitored);
-              break;
+            const data = await res.json();
+            if (disposed || endingRef.current) return;
+            if (!res.ok || !data.success || data.ignored || data.employeeId !== session.id) {
+              throw new Error('Heartbeat not acknowledged');
             }
+            localSynced = true;
+            retry.current.reset();
+            const monitored = Boolean(data.hasActiveMonitoringSession);
+            isScreenMonitoredRef.current = monitored;
+            setIsScreenMonitored(monitored);
           } catch {
-            // Try next candidate
+            if (disposed || endingRef.current) return;
+            retry.current.failed(nowCheck);
           } finally {
             clearTimeout(fetchTimer);
           }
@@ -587,15 +587,24 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       } catch {
         setServerOnline(false);
       } finally {
-        isHeartbeatInFlightRef.current = false;
+        busy = false;
       }
     };
 
-    // Initial heartbeat
-    sendHeartbeat();
+    const reconnect = () => {
+      retry.current.reset();
+      void sendHeartbeat();
+    };
+    void sendHeartbeat();
+    window.addEventListener('online', reconnect);
     const heartbeatTimer = setInterval(sendHeartbeat, 4000);
-    return () => clearInterval(heartbeatTimer);
-  }, [session.id, session.serverUrl, status]);
+    return () => {
+      disposed = true;
+      request?.abort();
+      window.removeEventListener('online', reconnect);
+      clearInterval(heartbeatTimer);
+    };
+  }, [session.id, session.serverUrl, session.sessionStartedAt]);
 
   const handleToggleBreak = async () => {
     const nextStatus: EmployeeActivityStatus = statusRef.current === 'On Break' ? 'Active' : 'On Break';
@@ -628,11 +637,13 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
       if (targetUrl && !targetUrl.toLowerCase().includes('firebase')) {
         await fetch(`${targetUrl}/api/employee/lan-status`, {
+          signal: AbortSignal.timeout(2500),
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             employeeId: session.id,
             status: nextStatus,
+            lanInput: lanInput.current,
             durationSeconds: 0,
             lastPingAt: new Date().toISOString(),
             sessionStartedAt: session.sessionStartedAt,
@@ -667,7 +678,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       if (local) {
         const response = await fetch(targetUrl + '/api/employee/lan-disconnect', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(end), signal: AbortSignal.timeout(5000), keepalive: true,
+          body: JSON.stringify({ ...end, lanInput: lanInput.current }), signal: AbortSignal.timeout(5000), keepalive: true,
         });
         if (!response.ok || !(await response.json()).confirmed) throw new Error('Shift end not acknowledged');
         if (compCode) void sendCloudEnd();

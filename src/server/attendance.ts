@@ -49,6 +49,7 @@ export function reopenDay(db: DatabaseState, employeeId: string, now: string) {
     ws.lastActivityAt = now;
     ws.connectionStartedAt = now;
     ws.lastClientPingAt = undefined;
+    delete ws.lanInput;
   }
   if (att && !att.correctedByAdminId) {
     att.lastLogoutAt = null;

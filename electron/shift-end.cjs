@@ -27,7 +27,7 @@ function shutdownQueue(directory, post) {
       const event = {
         employeeId: data.employeeId, sessionStartedAt: data.sessionStartedAt,
         reason: 'shutdown', endedAt, activeSeconds: data.activeSeconds,
-        idleSeconds: data.idleSeconds, breakSeconds: data.breakSeconds,
+        idleSeconds: data.idleSeconds, breakSeconds: data.breakSeconds, lanInput: data.lanInput,
       };
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       const file = path.join(directory, crypto.randomUUID() + '.json');
