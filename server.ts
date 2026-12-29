@@ -8,6 +8,7 @@ import dgram from 'dgram';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   loadDatabaseFromDisk,
+  checkpointDatabase,
   saveDatabaseToDisk,
   saveDatabaseToDiskSync,
   verifyPassword,
@@ -4166,6 +4167,7 @@ async function startServer() {
       return;
     }
 
+    checkpointDatabase();
     // Preserve active admin users so the administrator is not locked out
     store.db = {
       ...store.db,
@@ -4198,6 +4200,7 @@ async function startServer() {
 
   // Factory Reset / Clear All Database & Workspace Data
   app.post('/api/database/factory-reset', requireAdminAuth, requireOwner, (req, res) => {
+    checkpointDatabase();
     const now = new Date().toISOString();
     const org = createBaseOrganization();
     org.id = `org_${Date.now()}`;
@@ -4303,7 +4306,10 @@ async function startServer() {
   const handleGracefulShutdown = () => {
     try {
       saveDatabaseToDiskSync(store);
-    } catch {}
+    } catch (error) {
+      console.error('Unable to commit the final database state', error);
+      process.exit(1);
+    }
     process.exit(0);
   };
 

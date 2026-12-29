@@ -1,3 +1,4 @@
+import { atomicWrite, checkpoint, digest, snapshots } from './durable-json.ts';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -151,7 +152,40 @@ export function getLegacyBackupData(): { companyName?: string; employees: any[];
   return null;
 }
 
+let expected: string | undefined;
+let lastCheckpoint = 0;
+
+export function parseStore(raw: string, file: string): PersistentStorePayload {
+  const item = JSON.parse(raw) as PersistentStorePayload;
+  if (!item?.db?.organization || typeof item.db.organization !== 'object' ||
+      Array.isArray(item.db.organization) || !item.db.organization.id ||
+      !Array.isArray(item.credentials) || !Array.isArray(item.db.employees) ||
+      !Array.isArray(item.db.adminUsers) || !Array.isArray(item.db.devices) ||
+      !Array.isArray(item.db.workSessions) || !Array.isArray(item.db.attendanceRecords) ||
+      !Array.isArray(item.db.timesheets)) {
+    throw new Error('Incomplete store at ' + file);
+  }
+  for (const rows of [item.db.departments, item.db.teams, item.db.agentHeartbeats,
+    item.db.activityEvents, item.db.applicationCategories, item.db.applicationUsages,
+    item.db.monitoringSessions, item.db.reportExports, item.db.auditLogs]) {
+    if (!Array.isArray(rows)) throw new Error('Incomplete database collections at ' + file);
+  }
+  if (item.deviceCredentials !== undefined && !Array.isArray(item.deviceCredentials)) {
+    throw new Error('Invalid device credentials collection');
+  }
+  return item;
+}
+
 function readExistingStore(): PersistentStorePayload | undefined {
+  expected = undefined;
+  lastCheckpoint = 0;
+  // After adoption, legacy mirrors must never resurrect an old or reset workspace.
+  if (snapshots(DB_PATH).length) {
+    const raw = fs.readFileSync(DB_PATH, 'utf8');
+    const item = parseStore(raw, DB_PATH);
+    expected = digest(raw);
+    return item;
+  }
   const candidates = new Set([
     DB_PATH,
     path.resolve(process.cwd(), 'data', 'office-boy-relational-db.json'),
@@ -168,15 +202,8 @@ function readExistingStore(): PersistentStorePayload | undefined {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
       throw err;
     }
-    const item = JSON.parse(raw) as PersistentStorePayload;
-    if (!item?.db?.organization || typeof item.db.organization !== 'object' ||
-        Array.isArray(item.db.organization) || !item.db.organization.id ||
-        !Array.isArray(item.credentials) || !Array.isArray(item.db.employees) ||
-        !Array.isArray(item.db.adminUsers) || !Array.isArray(item.db.devices) ||
-        !Array.isArray(item.db.workSessions) || !Array.isArray(item.db.attendanceRecords) ||
-        !Array.isArray(item.db.timesheets)) {
-      throw new Error('Incomplete store at ' + file);
-    }
+    const item = parseStore(raw, file);
+    if (file === DB_PATH) expected = digest(raw);
     if (selected && selected.db.organization.id !== item.db.organization.id) {
       throw new Error('Conflicting organization IDs. Review database copies before startup.');
     }
@@ -192,10 +219,17 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
     const parsed = readExistingStore();
     if (!parsed) {
       const initial = createInitialDatabaseState();
-      fs.writeFileSync(DB_PATH, JSON.stringify(initial), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      const raw = JSON.stringify(initial);
+      atomicWrite(DB_PATH, raw, true);
+      expected = digest(raw);
       return initial;
     }
 
+    if (!expected) {
+      const imported = JSON.stringify(parsed);
+      atomicWrite(DB_PATH, imported, true);
+      expected = digest(imported);
+    }
     const hasCode = Boolean(parsed.db.organization.companyCode && parsed.db.organization.companyCode.trim());
     const hasName = Boolean(parsed.db.organization.name && parsed.db.organization.name.trim());
     parsed.db.organization.isHostConfigured = Boolean(hasCode && hasName);
@@ -257,83 +291,41 @@ function cleanPayloadForDisk(payload: PersistentStorePayload): PersistentStorePa
   };
 }
 
-let saveTimer: NodeJS.Timeout | null = null;
-let isWriting = false;
-let pendingPayload: PersistentStorePayload | null = null;
+function currentPrimary() {
+  const raw = fs.readFileSync(DB_PATH, 'utf8');
+  if (!expected || digest(raw) !== expected) {
+    throw new Error('Database changed outside this process. Stop and inspect the primary before restarting.');
+  }
+  return raw;
+}
+
+export function checkpointDatabase() {
+  const raw = currentPrimary();
+  const valid = parseStore(raw, DB_PATH);
+  delete (valid as PersistentStorePayload & { sessions?: unknown }).sessions;
+  checkpoint(DB_PATH, JSON.stringify(cleanPayloadForDisk(valid)));
+  lastCheckpoint = Date.now();
+}
+
+// One ordered writer. Do not acknowledge a pending timer as a successful save.
+export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
+  const raw = JSON.stringify(cleanPayloadForDisk(payload));
+  const next = digest(raw);
+  currentPrimary();
+  if (expected === next) return;
+  parseStore(raw, DB_PATH);
+  const due = !lastCheckpoint || Date.now() - lastCheckpoint >= 15 * 60_000;
+  const firstSnapshot = due && !snapshots(DB_PATH).length;
+  if (due) checkpointDatabase();
+  atomicWrite(DB_PATH, raw);
+  expected = next;
+  if (firstSnapshot) checkpointDatabase();
+}
+
+export const saveDatabaseToDisk = saveDatabaseToDiskSync;
 
 export async function flushDatabaseToDiskAsync(payload: PersistentStorePayload): Promise<void> {
-  if (isWriting) {
-    pendingPayload = payload;
-    return;
-  }
-  isWriting = true;
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      await fs.promises.mkdir(DATA_DIR, { recursive: true });
-    }
-    const clean = cleanPayloadForDisk(payload);
-    const serialized = JSON.stringify(clean);
-    await fs.promises.writeFile(DB_PATH, serialized, 'utf-8');
-
-    // Async mirror to sibling paths
-    const mirrorPaths = [
-      path.resolve(process.cwd(), 'data', 'office-boy-relational-db.json'),
-      process.env.APPDATA ? path.join(process.env.APPDATA, 'officeboy-tracker', 'data', 'office-boy-relational-db.json') : null,
-      process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'office-boy-relational-db.json') : null,
-    ].filter(Boolean) as string[];
-
-    for (const mPath of mirrorPaths) {
-      if (mPath !== DB_PATH) {
-        try {
-          const pDir = path.dirname(mPath);
-          if (fs.existsSync(pDir)) {
-            await fs.promises.writeFile(mPath, serialized, 'utf-8');
-          }
-        } catch { }
-      }
-    }
-  } catch (err) {
-    console.error('Error saving relational database file:', err);
-  } finally {
-    isWriting = false;
-    if (pendingPayload) {
-      const next = pendingPayload;
-      pendingPayload = null;
-      flushDatabaseToDiskAsync(next);
-    }
-  }
-}
-
-export function saveDatabaseToDisk(payload: PersistentStorePayload): void {
-  pendingPayload = payload;
-  if (!saveTimer) {
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      if (pendingPayload) {
-        const toSave = pendingPayload;
-        pendingPayload = null;
-        flushDatabaseToDiskAsync(toSave);
-      }
-    }, 2500);
-  }
-}
-
-export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
-  try {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const clean = cleanPayloadForDisk(payload);
-    const serialized = JSON.stringify(clean);
-    fs.writeFileSync(DB_PATH, serialized, 'utf-8');
-  } catch (err) {
-    console.error('Error saving relational database file synchronously:', err);
-    throw err;
-  }
+  saveDatabaseToDiskSync(payload);
 }
 
 function sqlEsc(val: unknown): string {

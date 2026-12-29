@@ -898,16 +898,11 @@ ipcMain.handle('system:get-device-info', () => ({
 ipcMain.handle('app:open-external', (_event, url) => shell.openExternal(url));
 ipcMain.handle('app:factory-reset', async () => {
   try {
-    const userDataDir = path.join(app.getPath('userData'), 'data');
-    const dbFile = path.join(userDataDir, 'office-boy-relational-db.json');
-    if (fs.existsSync(dbFile)) {
-      fs.unlinkSync(dbFile);
-    }
-    // Also clear Electron webContents storage data (localStorage, indexedDB, cookies)
+    // Only the authenticated server can reset the database.
     if (mainWindow && mainWindow.webContents && mainWindow.webContents.session) {
       await mainWindow.webContents.session.clearStorageData();
     }
-    console.log('[Electron] Factory reset: deleted local database file & cleared session storage at:', dbFile);
+    console.log('[Electron] Cleared renderer session storage.');
     return { success: true };
   } catch (err) {
     console.warn('[Electron] Factory reset error:', err.message);

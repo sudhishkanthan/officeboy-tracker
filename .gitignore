@@ -9,3 +9,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local workspace snapshots, recovery copies and interrupted atomic writes
+office-boy-relational-db.json.backups/
+office-boy-relational-db.json.before-recovery-*
+office-boy-relational-db.json.*.tmp
