@@ -152,173 +152,123 @@ export function getLegacyBackupData(): { companyName?: string; employees: any[];
   return null;
 }
 
-function isLegacyStaleDatabase(parsed: PersistentStorePayload): boolean {
-  if (!parsed || !parsed.db || !parsed.db.organization) return false;
-  const orgName = (parsed.db.organization.name || '').trim().toUpperCase();
-  const code = (parsed.db.organization.companyCode || '').trim().toUpperCase();
-  const isStale =
-    orgName === 'SRA' ||
-    code === 'SWOR-6156' ||
-    (Array.isArray(parsed.db.employees) &&
-      parsed.db.employees.some((e) => e.name === 'rajpriyan' || e.name === 'rr' || e.name === 'test1'));
-
-  if (isStale) {
-    try {
-      if (!fs.existsSync(LEGACY_BACKUP_PATH) && Array.isArray(parsed.db.employees) && parsed.db.employees.length > 0) {
-        fs.writeFileSync(
-          LEGACY_BACKUP_PATH,
-          JSON.stringify(
-            {
-              companyName: parsed.db.organization.name || 'Office Boy Workplace',
-              departments: parsed.db.departments || [],
-              employees: parsed.db.employees || [],
-            },
-            null,
-            2
-          ),
-          'utf-8'
-        );
-      }
-    } catch {}
-    return true;
-  }
-  return false;
-}
-
-function findBestDatabaseFile(): { filePath: string; parsed: PersistentStorePayload } | null {
-  const candidatePaths = [
+function readExistingStore(): PersistentStorePayload | undefined {
+  const candidates = new Set([
     DB_PATH,
     path.resolve(process.cwd(), 'data', 'office-boy-relational-db.json'),
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'officeboy-tracker', 'data', 'office-boy-relational-db.json') : null,
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'Office Boy Tracker', 'data', 'office-boy-relational-db.json') : null,
-  ].filter(Boolean) as string[];
-
-  let best: { filePath: string; parsed: PersistentStorePayload; mtime: number } | null = null;
-
-  for (const cPath of candidatePaths) {
-    if (fs.existsSync(cPath)) {
-      try {
-        const raw = fs.readFileSync(cPath, 'utf-8');
-        const parsed = JSON.parse(raw) as PersistentStorePayload;
-        if (isLegacyStaleDatabase(parsed)) {
-          try { fs.unlinkSync(cPath); } catch { }
-          continue;
-        }
-        if (parsed && parsed.db && parsed.db.organization) {
-          const stats = fs.statSync(cPath);
-          if (!best || stats.mtimeMs > best.mtime) {
-            best = { filePath: cPath, parsed, mtime: stats.mtimeMs };
-          }
-        }
-      } catch { }
+    ...(process.env.APPDATA ? ['officeboy-tracker', 'Office Boy Tracker'].map(
+      folder => path.join(process.env.APPDATA!, folder, 'data', 'office-boy-relational-db.json')
+    ) : []),
+  ]);
+  let selected: PersistentStorePayload | undefined;
+  for (const file of candidates) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
     }
+    const item = JSON.parse(raw) as PersistentStorePayload;
+    if (!item?.db?.organization || typeof item.db.organization !== 'object' ||
+        Array.isArray(item.db.organization) || !item.db.organization.id ||
+        !Array.isArray(item.credentials) || !Array.isArray(item.db.employees) ||
+        !Array.isArray(item.db.adminUsers) || !Array.isArray(item.db.devices) ||
+        !Array.isArray(item.db.workSessions) || !Array.isArray(item.db.attendanceRecords) ||
+        !Array.isArray(item.db.timesheets)) {
+      throw new Error('Incomplete store at ' + file);
+    }
+    if (selected && selected.db.organization.id !== item.db.organization.id) {
+      throw new Error('Conflicting organization IDs. Review database copies before startup.');
+    }
+    // Prefer the configured path. Do not select a mirror just because it is newer.
+    selected ??= item;
   }
-  return best;
+  return selected;
 }
 
 export function loadDatabaseFromDisk(): PersistentStorePayload {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const parsed = readExistingStore();
+    if (!parsed) {
+      const initial = createInitialDatabaseState();
+      fs.writeFileSync(DB_PATH, JSON.stringify(initial), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      return initial;
     }
 
-    const best = findBestDatabaseFile();
-    let parsed: PersistentStorePayload;
-    if (best) {
-      parsed = best.parsed;
-    } else if (fs.existsSync(DB_PATH)) {
-      const raw = fs.readFileSync(DB_PATH, 'utf-8');
-      parsed = JSON.parse(raw) as PersistentStorePayload;
+    const hasCode = Boolean(parsed.db.organization.companyCode && parsed.db.organization.companyCode.trim());
+    const hasName = Boolean(parsed.db.organization.name && parsed.db.organization.name.trim());
+    parsed.db.organization.isHostConfigured = Boolean(hasCode && hasName);
+
+    if (!parsed.db.organization.hostSecurityCode) {
+      parsed.db.organization.hostSecurityCode = '2566';
+    }
+
+    // Ensure all devices start offline on server boot until a real Windows agent connects
+    parsed.db.devices.forEach((d) => {
+      d.isOnline = false;
+      if (!d.enrollmentStatus) {
+        d.enrollmentStatus = d.isAuthorized ? 'Active' : 'Revoked';
+      }
+    });
+    parsed.db.employees.forEach((e) => {
+      if (!e.username) {
+        e.username = e.name ? e.name.toLowerCase().replace(/\s+/g, '.') : e.employeeCode.toLowerCase();
+      }
+      if (!e.password) {
+        e.password = '123456';
+      }
+      if (e.currentStatus !== 'Offline') {
+        e.currentStatus = 'Offline';
+      }
+    });
+    parsed.db.adminUsers.forEach((u) => {
+      if (!u.username) {
+        u.username = u.email.split('@')[0] || 'admin';
+      }
+    });
+    if (!parsed.deviceCredentials) {
+      parsed.deviceCredentials = [];
+    }
+
+    // Ensure Universal Master Super Admin "sudhish" is always registered with credentials
+    let sudhishAdmin = parsed.db.adminUsers.find((u) => u.username.toLowerCase() === 'sudhish');
+    if (!sudhishAdmin) {
+      sudhishAdmin = {
+        id: 'admin_sudhish_super',
+        organizationId: parsed.db.organization.id,
+        username: 'sudhish',
+        email: 'sudhish@nexuspathstudios.com',
+        name: 'Sudhish Kanthan',
+        role: 'SUPER_ADMIN',
+        isActive: true,
+        lastLoginAt: null,
+        createdAt: new Date().toISOString(),
+      };
+      parsed.db.adminUsers.unshift(sudhishAdmin);
     } else {
-      const initial = createInitialDatabaseState();
-      fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
-      return initial;
+      sudhishAdmin.role = 'SUPER_ADMIN';
+      sudhishAdmin.isActive = true;
     }
 
-    if (parsed && isLegacyStaleDatabase(parsed)) {
-      console.log('[Database] Purged legacy SRA / SWOR-6156 test records. Starting clean workspace.');
-      const initial = createInitialDatabaseState();
-      fs.writeFileSync(DB_PATH, JSON.stringify(initial, null, 2), 'utf-8');
-      return initial;
+    const existingSudhishCred = parsed.credentials.find((c) => c.adminId === sudhishAdmin!.id);
+    const { hash: sHash, salt: sSalt } = hashPassword('Sudhishkanthan@1');
+    if (existingSudhishCred) {
+      existingSudhishCred.passwordHash = sHash;
+      existingSudhishCred.passwordSalt = sSalt;
+    } else {
+      parsed.credentials.push({
+        adminId: sudhishAdmin.id,
+        passwordHash: sHash,
+        passwordSalt: sSalt,
+      });
     }
 
-    if (parsed && parsed.db && parsed.db.organization) {
-      const hasCode = Boolean(parsed.db.organization.companyCode && parsed.db.organization.companyCode.trim());
-      const hasName = Boolean(parsed.db.organization.name && parsed.db.organization.name.trim());
-      parsed.db.organization.isHostConfigured = Boolean(hasCode && hasName);
-
-      if (!parsed.db.organization.hostSecurityCode) {
-        parsed.db.organization.hostSecurityCode = '2566';
-      }
-
-      // Ensure all devices start offline on server boot until a real Windows agent connects
-      parsed.db.devices.forEach((d) => {
-        d.isOnline = false;
-        if (!d.enrollmentStatus) {
-          d.enrollmentStatus = d.isAuthorized ? 'Active' : 'Revoked';
-        }
-      });
-      parsed.db.employees.forEach((e) => {
-        if (!e.username) {
-          e.username = e.name ? e.name.toLowerCase().replace(/\s+/g, '.') : e.employeeCode.toLowerCase();
-        }
-        if (!e.password) {
-          e.password = '123456';
-        }
-        if (e.currentStatus !== 'Offline') {
-          e.currentStatus = 'Offline';
-        }
-      });
-      parsed.db.adminUsers.forEach((u) => {
-        if (!u.username) {
-          u.username = u.email.split('@')[0] || 'admin';
-        }
-      });
-      if (!parsed.deviceCredentials) {
-        parsed.deviceCredentials = [];
-      }
-
-      // Ensure Universal Master Super Admin "sudhish" is always registered with credentials
-      let sudhishAdmin = parsed.db.adminUsers.find((u) => u.username.toLowerCase() === 'sudhish');
-      if (!sudhishAdmin) {
-        sudhishAdmin = {
-          id: 'admin_sudhish_super',
-          organizationId: parsed.db.organization.id,
-          username: 'sudhish',
-          email: 'sudhish@nexuspathstudios.com',
-          name: 'Sudhish Kanthan',
-          role: 'SUPER_ADMIN',
-          isActive: true,
-          lastLoginAt: null,
-          createdAt: new Date().toISOString(),
-        };
-        parsed.db.adminUsers.unshift(sudhishAdmin);
-      } else {
-        sudhishAdmin.role = 'SUPER_ADMIN';
-        sudhishAdmin.isActive = true;
-      }
-
-      const existingSudhishCred = parsed.credentials.find((c) => c.adminId === sudhishAdmin!.id);
-      const { hash: sHash, salt: sSalt } = hashPassword('Sudhishkanthan@1');
-      if (existingSudhishCred) {
-        existingSudhishCred.passwordHash = sHash;
-        existingSudhishCred.passwordSalt = sSalt;
-      } else {
-        parsed.credentials.push({
-          adminId: sudhishAdmin.id,
-          passwordHash: sHash,
-          passwordSalt: sSalt,
-        });
-      }
-
-      return parsed;
-    }
-    const fresh = createInitialDatabaseState();
-    fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf-8');
-    return fresh;
+    return parsed;
   } catch (err) {
-    console.error('Error loading relational database file, creating fresh state:', err);
-    return createInitialDatabaseState();
+    console.error('Database startup stopped. Preserve all database files and review recovery copies.', err);
+    throw err;
   }
 }
 
