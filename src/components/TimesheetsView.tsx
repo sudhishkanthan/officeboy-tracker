@@ -1,3 +1,4 @@
+import { businessDate, shiftDate, localParts } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   FileSpreadsheet,
@@ -55,12 +56,13 @@ function formatDurationPill(seconds: number, fallback = '--'): string {
   return `${seconds}s`;
 }
 
-function formatAmPm(isoString: string | null | undefined): string {
+function formatAmPm(isoString: string | null | undefined, timezone: string): string {
   if (!isoString) return '--';
   const d = new Date(isoString);
   if (isNaN(d.getTime())) return '--';
-  let hours = d.getHours();
-  const minutes = d.getMinutes();
+  const mins = localParts(d, {timezone}).minutes;
+  let hours = Math.floor(mins / 60);
+  const minutes = mins % 60;
   const ampm = hours >= 12 ? 'pm' : 'am';
   hours = hours % 12;
   hours = hours ? hours : 12;
@@ -69,7 +71,7 @@ function formatAmPm(isoString: string | null | undefined): string {
 }
 
 function formatMinutesToAmPm(totalMinutes: number): string {
-  if (!totalMinutes || isNaN(totalMinutes) || totalMinutes <= 0) return '--';
+  if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return '--';
   let hours = Math.floor(totalMinutes / 60);
   const minutes = Math.floor(totalMinutes % 60);
   const ampm = hours >= 12 ? 'pm' : 'am';
@@ -112,12 +114,8 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
   const [reason, setReason] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const yesterdayStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return d.toISOString().slice(0, 10);
-  }, []);
+  const todayStr = businessDate(Date.now(), db?.organization);
+  const yesterdayStr = shiftDate(todayStr, -1);
 
   // Get active employees list
   const activeEmployees = useMemo(() => {
@@ -143,15 +141,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
 
     const count = Number(rangePreset) || 7;
     const dates: string[] = [];
-    const now = new Date();
-    for (let i = 0; i < count; i++) {
-      const d = new Date(now);
-      d.setDate(now.getDate() - i);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      dates.push(`${y}-${m}-${day}`);
-    }
+    for (let i = 0; i < count; i++) dates.push(shiftDate(todayStr, -i));
     return dates;
   }, [rangePreset, customDate, allRecordedDates, todayStr, yesterdayStr]);
 
@@ -214,12 +204,12 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
         const outIso = validOutDates.length > 0 ? validOutDates[0].toISOString() : null;
 
         // Requirement 3: Out time to be calculated when system was logged off in timesheet
-        const isCurrentDate = dateStr === new Date().toISOString().slice(0, 10);
+        const isCurrentDate = dateStr === businessDate(Date.now(), db?.organization);
         const lastSyncMs = emp.lastSyncAt ? new Date(emp.lastSyncAt).getTime() : 0;
         const isRecentlyAlive = lastSyncMs > 0 && Date.now() - lastSyncMs < 95_000;
         let outTimeDisplay = '--';
         if (logoffTimestamp) {
-          outTimeDisplay = formatAmPm(logoffTimestamp);
+          outTimeDisplay = formatAmPm(logoffTimestamp, db.organization.timezone);
         } else if (isCurrentDate && emp.currentStatus !== 'Offline' && isRecentlyAlive && (inIso || daySessions.length > 0)) {
           outTimeDisplay = 'In Progress';
         } else if (inIso) {
@@ -309,13 +299,13 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
           if (inIso) {
             const dt = new Date(inIso);
             if (!isNaN(dt.getTime())) {
-              inTimeMinutesList.push(dt.getHours() * 60 + dt.getMinutes());
+              inTimeMinutesList.push(localParts(dt, db.organization).minutes);
             }
           }
           if (outIso) {
             const dt = new Date(outIso);
             if (!isNaN(dt.getTime())) {
-              outTimeMinutesList.push(dt.getHours() * 60 + dt.getMinutes());
+              outTimeMinutesList.push(localParts(dt, db.organization).minutes);
             }
           }
         }
@@ -323,7 +313,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
         return {
           dateStr,
           headerTitle: formatDateCardHeader(dateStr),
-          inTime: formatAmPm(inIso),
+          inTime: formatAmPm(inIso, db.organization.timezone),
           total: formatDurationPill(totalSec),
           active: formatDurationPill(activeSec),
           idle: formatDurationPill(idleSec),
@@ -461,15 +451,15 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
   const handleExportCsv = () => {
     if (auditTableTimesheets.length === 0) return;
     exportSafeCsv(
-      `timesheets-${rangePreset}-${new Date().toISOString().slice(0, 10)}.csv`,
+      `timesheets-${rangePreset}-${businessDate(Date.now(), db?.organization)}.csv`,
       auditTableTimesheets.map((ts) => {
         const emp = db.employees.find((e) => e.id === ts.employeeId);
         return {
           Date: ts.date,
           EmployeeCode: emp ? emp.employeeCode : ts.employeeId,
           EmployeeName: emp ? emp.name : 'Unknown',
-          FirstActivity: formatTimeShort(ts.firstActivityAt),
-          LastActivity: formatTimeShort(ts.lastActivityAt),
+          FirstActivity: formatTimeShort(ts.firstActivityAt, db?.organization.timezone),
+          LastActivity: formatTimeShort(ts.lastActivityAt, db?.organization.timezone),
           ActiveSeconds: ts.activeSeconds,
           IdleSeconds: ts.idleSeconds,
           BreakSeconds: ts.breakSeconds,
@@ -882,7 +872,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-3 font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                          {formatTimeShort(ts.firstActivityAt)} → {formatTimeShort(ts.lastActivityAt)}
+                          {formatTimeShort(ts.firstActivityAt, db?.organization.timezone)} → {formatTimeShort(ts.lastActivityAt, db?.organization.timezone)}
                         </td>
                         <td className="py-3 px-3 text-right font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                           {formatDurationHMS(ts.totalTrackedSeconds)}

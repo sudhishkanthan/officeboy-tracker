@@ -1,3 +1,4 @@
+import { businessDate } from '../utils/business-time.ts';
 import type { DatabaseState, Employee } from '../types.ts';
 
 export const timeoutMs = 90_000;
@@ -15,8 +16,20 @@ export function disconnect(db: DatabaseState, employee: Employee) {
   return changed;
 }
 
+export function closedShift(db: DatabaseState, employeeId: string, date: string) {
+  return db.workSessions.find(w => w.employeeId === employeeId && w.date === date && w.systemLogoutAt);
+}
+
+export function allowLogin(db: DatabaseState, employeeId: string, now: string) {
+  const date = businessDate(now, db.organization);
+  const closed = closedShift(db, employeeId, date);
+  if (closed) return !!closed.resumeApprovedBy && !!closed.resumeApprovedAt;
+  return !db.attendanceRecords.some(a => a.employeeId === employeeId && a.date === date && a.lastLogoutAt);
+}
+
 export function reopenDay(db: DatabaseState, employeeId: string, now: string) {
-  const day = now.slice(0, 10);
+  const day = businessDate(now, db.organization);
+  if (!allowLogin(db, employeeId, now)) throw new Error('Resume approval required');
   const ws = db.workSessions.find(w => w.employeeId === employeeId && w.date === day);
   const ts = db.timesheets.find(t => t.employeeId === employeeId && t.date === day);
   const att = db.attendanceRecords.find(a => a.employeeId === employeeId && a.date === day);
@@ -28,6 +41,9 @@ export function reopenDay(db: DatabaseState, employeeId: string, now: string) {
     ts.updatedAt = now;
   }
   if (ws) {
+    delete ws.resumeApprovedAt;
+    delete ws.resumeApprovedBy;
+    delete ws.closeReason;
     ws.systemLogoutAt = null;
     ws.status = 'Active';
     ws.lastActivityAt = now;
@@ -46,7 +62,7 @@ export function finishDay(db: DatabaseState, employee: Employee, now: string, st
   const ts = db.timesheets.find(t => t.employeeId === employee.id && t.date === date);
   const att = db.attendanceRecords.find(a => a.employeeId === employee.id && a.date === date);
   if ((!ws && !att && !ts) || ws?.systemLogoutAt || ts?.systemLogoutAt || att?.lastLogoutAt) return false;
-  if (ws?.connectionStartedAt && started < ws.connectionStartedAt) return false;
+  if (ws?.connectionStartedAt && started !== ws.connectionStartedAt) return false;
   if (ws && now < ws.systemLoginAt) return false;
   if (ws) {
     ws.systemLogoutAt = now;
@@ -61,7 +77,9 @@ export function finishDay(db: DatabaseState, employee: Employee, now: string, st
     ts.calculationStatus = 'Finalized';
     ts.updatedAt = now;
   }
-  disconnect(db, employee);
-  employee.lastSyncAt = now;
+  if (!db.workSessions.some(w => w.employeeId === employee.id && w.date !== date && w.systemLoginAt > now)) {
+    disconnect(db, employee);
+    employee.lastSyncAt = now;
+  }
   return true;
 }

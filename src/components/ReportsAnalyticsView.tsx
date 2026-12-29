@@ -1,3 +1,4 @@
+import { businessDate, shiftDate } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   FileText,
@@ -99,7 +100,7 @@ const REPORT_TYPES: { id: ReportTypeKey; title: string; description: string }[] 
 ];
 
 function getWeekRangeLabel(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = new Date(dateStr + 'T12:00:00');
   if (isNaN(d.getTime())) return dateStr;
   const day = d.getDay();
   const diffToMonday = d.getDate() - day + (day === 0 ? -6 : 1);
@@ -118,7 +119,7 @@ function getWeekRangeLabel(dateStr: string): string {
 }
 
 function getMonthLabel(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = new Date(dateStr + 'T12:00:00');
   if (isNaN(d.getTime())) return dateStr;
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
@@ -129,12 +130,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
   onCorrectAttendance,
 }) => {
   const [reportsTab, setReportsTab] = useState<'roster' | 'analytics'>('roster');
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const monthAgoStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 30);
-    return d.toISOString().slice(0, 10);
-  }, []);
+  const todayStr = businessDate(Date.now(), db?.organization);
+  const monthAgoStr = shiftDate(todayStr, -30);
 
   const [selectedReport, setSelectedReport] = useState<ReportTypeKey>('daily_attendance');
   const [empFilter, setEmpFilter] = useState<string>('ALL');
@@ -330,8 +327,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             Department: meta.dept,
             Team: meta.team,
             AttendanceStatus: r.status,
-            FirstLogin: formatTimeShort(r.firstLoginAt),
-            LastLogout: formatTimeShort(r.lastLogoutAt),
+            FirstLogin: formatTimeShort(r.firstLoginAt, db?.organization.timezone),
+            LastLogout: formatTimeShort(r.lastLogoutAt, db?.organization.timezone),
             ActiveDuration: formatDurationHMS(r.activeSeconds),
             IdleDuration: formatDurationHMS(r.idleSeconds),
             TotalTrackedHours: formatHoursDecimal(r.totalTrackedSeconds),
@@ -389,8 +386,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             Classification: u.productivity,
             DurationHMS: formatDurationHMS(u.durationSeconds),
             DurationHours: formatHoursDecimal(u.durationSeconds),
-            FirstUsed: formatTimeShort(u.firstUsedAt),
-            LastUsed: formatTimeShort(u.lastUsedAt),
+            FirstUsed: formatTimeShort(u.firstUsedAt, db?.organization.timezone),
+            LastUsed: formatTimeShort(u.lastUsedAt, db?.organization.timezone),
           };
         });
     }
@@ -409,10 +406,10 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             Date: t.date,
             EmployeeCode: meta.code,
             EmployeeName: meta.name,
-            SystemLogin: formatTimeShort(t.systemLoginAt),
-            SystemLogout: formatTimeShort(t.systemLogoutAt),
-            FirstActivity: formatTimeShort(t.firstActivityAt),
-            LastActivity: formatTimeShort(t.lastActivityAt),
+            SystemLogin: formatTimeShort(t.systemLoginAt, db?.organization.timezone),
+            SystemLogout: formatTimeShort(t.systemLogoutAt, db?.organization.timezone),
+            FirstActivity: formatTimeShort(t.firstActivityAt, db?.organization.timezone),
+            LastActivity: formatTimeShort(t.lastActivityAt, db?.organization.timezone),
             Sessions: t.sessionCount,
             TotalTrackedHMS: formatDurationHMS(t.totalTrackedSeconds),
             ActiveHMS: formatDurationHMS(t.activeSeconds),
@@ -468,7 +465,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
             EmployeeName: meta.name,
             Department: meta.dept,
             Status: r.status,
-            FirstLogin: formatTimeShort(r.firstLoginAt),
+            FirstLogin: formatTimeShort(r.firstLoginAt, db?.organization.timezone),
             ConfiguredShiftStart: db.organization.workStartTime,
             LateArrivalMinutes: r.lateMinutes,
             EarlyDepartureMinutes: r.earlyLeaveMinutes,
@@ -539,7 +536,7 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
 
         if (empRecords.length > 0) {
           const detailRows = empRecords.map((r) => {
-            const dateObj = new Date(r.date);
+            const dateObj = new Date(r.date + 'T12:00:00');
             const dayName = isNaN(dateObj.getTime())
               ? '—'
               : dateObj.toLocaleDateString('en-US', { weekday: 'long' });
@@ -555,8 +552,8 @@ export const ReportsAnalyticsView: React.FC<ReportsAnalyticsViewProps> = ({
               EmployeeName: emp.name,
               EmployeeCode: emp.employeeCode,
               AttendanceStatus: String(r.status),
-              ShiftPunchIn: r.firstLoginAt ? formatTimeShort(r.firstLoginAt) : '—',
-              ShiftPunchOut: r.lastLogoutAt ? formatTimeShort(r.lastLogoutAt) : '—',
+              ShiftPunchIn: r.firstLoginAt ? formatTimeShort(r.firstLoginAt, db?.organization.timezone) : '—',
+              ShiftPunchOut: r.lastLogoutAt ? formatTimeShort(r.lastLogoutAt, db?.organization.timezone) : '—',
               ActiveDuration: formatDurationHMS(r.activeSeconds || 0),
               IdleDuration: formatDurationHMS(r.idleSeconds || 0),
               BreakDuration: formatDurationHMS(r.breakSeconds || 0),

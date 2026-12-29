@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createInitialDatabaseState } from '../src/server/store.ts';
+import { businessDate } from '../src/utils/business-time.ts';
 import * as attendance from '../src/server/attendance.ts';
 
 let time = Date.parse('2026-01-01T10:00:00Z');
@@ -22,11 +23,17 @@ const routes = new Map();
 let sweep;
 function start() {
   const env = {
-    ...attendance, store, crypto, Date:Clock, activeLanSessions:new Map(),
-    app:{post(paths,fn){for (const path of [paths].flat()) routes.set(path,fn);}},
+    ...attendance, businessDate, requireAdminAuth(req,res,next){next();}, store, crypto, Date:Clock, activeLanSessions:new Map(),
+    app:{post(paths,...handlers){
+      for (const path of [paths].flat()) routes.set(path,(req,res) => {
+        const chain = handlers.slice();
+        const next = () => chain.shift()(req,res,next);
+        next();
+      });
+    }},
     io:{to:()=>({emit(){}})}, persist(){}, appendAuditLog(){}, setInterval(fn){sweep=fn;},
   };
-  new Function(...Object.keys(env), 'let lastTelemetryStateBroadcast = 0;\n' + source.slice(from,to))(...Object.values(env));
+  new Function(...Object.keys(env), 'let lastTelemetryStateBroadcast = 0;\n' + source.slice(source.indexOf('function requireOwner('),source.indexOf('const activeAgentSockets')) + source.slice(source.indexOf('function checkShift('),source.indexOf("app.post('/api/auth/pin-unlock'")) + source.slice(from,to))(...Object.values(env));
 }
 function send(route, data={}) {
   let response;
@@ -73,17 +80,50 @@ const end = { reason:'end-shift',sessionStartedAt:resumed,endedAt,activeSeconds:
 assert.equal(send('disconnect',end).confirmed,true);
 time += 1000;
 assert.equal(send('disconnect',end).confirmed,true);
-pulse(22,resumed);
+assert.throws(() => pulse(22,resumed),/409/);
 assert.equal(db.timesheets[0].activeSeconds,13);
 assert.equal(db.timesheets[0].systemLogoutAt,endedAt);
 assert.equal(db.attendanceRecords[0].lastLogoutAt,endedAt);
 assert.equal(db.workSessions[0].status,'Completed');
 assert.equal(db.activityEvents.filter(e=>e.eventType==='SESSION_ENDED').length,1);
 time += 1000;
-login();
+assert.throws(login,/409/);
+function approve(role='SUPER_ADMIN') {
+  routes.get('/api/attendance/:id/resume')(
+    {params:{id:db.attendanceRecords[0].id},adminUser:{id:'owner',role}},
+    {status(code){ throw new Error('HTTP '+code); },json(){}}
+  );
+}
+assert.throws(() => approve('AUDITOR'), /403/);
+approve();
+assert.equal(db.attendanceRecords[0].lastLogoutAt,endedAt);
+assert.throws(approve,/409/);
+assert.throws(() => pulse(24,resumed), /409/);
+const returned = login();
+assert(!db.workSessions[0].resumeApprovedBy);
+assert.equal(db.timesheets[0].activeSeconds,13);
 assert.equal(send('disconnect',end).confirmed,false);
 assert.equal(db.timesheets[0].sessionCount,2);
 assert.equal(db.attendanceRecords[0].lastLogoutAt,null);
 assert.equal(db.workSessions[0].systemLogoutAt,null);
 assert.equal(db.attendanceRecords[0].firstLoginAt,first);
+time += 2000;
+assert(send('disconnect',{reason:'shutdown',sessionStartedAt:returned,endedAt:iso()}).confirmed);
+assert.equal(db.workSessions[0].closeReason,'shutdown');
+assert.throws(login,/409/);
+db.organization.workStartTime='21:00';
+db.organization.workEndTime='06:00';
+time=Date.parse('2026-01-02T15:30:00Z');
+const overnight=login();
+time=Date.parse('2026-01-02T19:00:00Z');
+pulse(600,overnight);
+time=Date.parse('2026-01-03T00:30:00Z');
+pulse(900,overnight);
+assert(send('disconnect',{reason:'shutdown',sessionStartedAt:overnight,endedAt:iso()}).confirmed);
+assert.equal(db.attendanceRecords.length,2);
+assert.equal(db.attendanceRecords[1].date,'2026-01-02');
+assert.equal(db.attendanceRecords[1].lastLogoutAt,iso());
+time=Date.parse('2026-01-03T15:30:00Z');
+login();
+assert.equal(db.attendanceRecords.length,3);
 console.log('Attendance and reconnect checks passed.');

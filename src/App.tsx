@@ -1,3 +1,4 @@
+import { businessDate } from './utils/business-time';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { io } from 'socket.io-client';
 import {
@@ -115,13 +116,19 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
 }
 
 export default function App() {
+  // Refresh date-sensitive views even when the LAN is quiet.
+  const [, refreshCalendar] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => refreshCalendar(value => value + 1), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const [activeNav, setActiveNav] = useState<NavSectionId>('dashboard');
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
 
   // Sticky Device Binding: Check if device has an active authenticated session
-  const todayStr = new Date().toISOString().slice(0, 10);
+
   const isExplicitlyLoggedOut = localStorage.getItem('obt_logged_out') === 'true';
   // Require Welcome Screen with username and "Get Started" when the application opens
   const isSessionStartedInCurrentInstance = sessionStorage.getItem('obt_session_active_confirmed') === 'true';
@@ -165,12 +172,7 @@ export default function App() {
     const saved = localStorage.getItem('obt_employee_session');
     if (saved) {
       try {
-        let sess = JSON.parse(saved);
-        if (sess && sess.sessionStartedAt && sess.sessionStartedAt.slice(0, 10) !== todayStr) {
-          sess = { ...sess, sessionStartedAt: new Date().toISOString() };
-          localStorage.setItem('obt_employee_session', JSON.stringify(sess));
-        }
-        return sess;
+        return JSON.parse(saved);
       } catch {
         return null;
       }
@@ -620,11 +622,11 @@ export default function App() {
       });
     });
 
-    socket.on('employee:status_updated', ({ employeeId, status, lastPingAt, activeSeconds, idleSeconds, breakSeconds }: any) => {
+    socket.on('employee:status_updated', ({ employeeId, status, lastPingAt, activeSeconds, idleSeconds, breakSeconds, businessDate: eventDay }: any) => {
       if (!employeeId) return;
-      const todayIso = new Date().toISOString().slice(0, 10);
       setDb((prevDb) => {
         if (!prevDb) return prevDb;
+        const todayIso = eventDay || businessDate(Date.now(), prevDb.organization);
         const hasNumbers = typeof activeSeconds === 'number' || typeof idleSeconds === 'number' || typeof breakSeconds === 'number';
         const nextEmployees = prevDb.employees.map((e) =>
           e.id === employeeId ? { ...e, currentStatus: status, lastSyncAt: lastPingAt || e.lastSyncAt } : e
@@ -722,20 +724,10 @@ export default function App() {
     const checkPingAlive = (key: string, dateStr: string | undefined, lastPingIso: string | undefined, status: string): { alive: boolean; adminClockPingIso: string } => {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
-      if (!status || status === 'Offline') {
+      if (!lastPingIso || !status || status === 'Offline') {
         cloudPingTrackerRef.current.delete(key);
         return { alive: false, adminClockPingIso: lastPingIso || nowIso };
       }
-      const todayIso = nowIso.slice(0, 10);
-      const effectiveDate = dateStr || lastPingIso?.slice(0, 10);
-      if (effectiveDate && effectiveDate < todayIso) {
-        cloudPingTrackerRef.current.delete(key);
-        return { alive: false, adminClockPingIso: lastPingIso || nowIso };
-      }
-      if (!lastPingIso) {
-        return { alive: false, adminClockPingIso: nowIso };
-      }
-
       const prev = cloudPingTrackerRef.current.get(key);
       if (!prev) {
         // First snapshot seen after Admin opened: allow 5-min clock skew tolerance
@@ -777,10 +769,10 @@ export default function App() {
             if (c.username && localEmp.username && c.username.toLowerCase() === localEmp.username.toLowerCase()) return true;
             return false;
           });
-          if (cloudMatch?.lastSyncAt && cloudMatch.lastSyncAt > (localEmp.lastSyncAt || '')) {
+          if (cloudMatch?.lastSyncAt && !prev.workSessions.some(w => w.employeeId === localEmp.id && w.systemLogoutAt && w.date === businessDate(Date.now(),prev.organization)) && cloudMatch.lastSyncAt > (localEmp.lastSyncAt || '')) {
             const { alive, adminClockPingIso } = checkPingAlive(
               `emp_${localEmp.id}`,
-              cloudMatch.lastSyncAt.slice(0, 10),
+              businessDate(cloudMatch.lastSyncAt, db?.organization),
               cloudMatch.lastSyncAt,
               cloudMatch.currentStatus
             );
@@ -803,11 +795,11 @@ export default function App() {
     if (compCode) {
       unsubSessions = subscribeToCompanySessions(compCode, async (cloudSessions) => {
         if (!cloudSessions || cloudSessions.length === 0) return;
-        const today = new Date().toISOString().slice(0, 10);
+        const today = businessDate(Date.now(), db?.organization);
         const now = new Date().toISOString();
 
         for (const cs of cloudSessions) {
-          const targetDate = cs.date || cs.sessionStartedAt?.slice(0, 10) || today;
+          const targetDate = cs.date || (cs.sessionStartedAt && businessDate(cs.sessionStartedAt, db?.organization)) || today;
           const pingKey = `sess_${cs.employeeCode || cs.email || cs.employeeId}`;
           const { alive } = checkPingAlive(pingKey, targetDate, cs.lastPingAt, cs.status);
 
@@ -856,7 +848,7 @@ export default function App() {
     if (!authToken) return;
     const sweep = () => {
       const nowMs = Date.now();
-      const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+
       setDb((prev) => {
         if (!prev) return prev;
         let changed = false;
@@ -864,7 +856,7 @@ export default function App() {
         const nextEmployees = prev.employees.map((e) => {
           if (e.currentStatus !== 'Offline') {
             const lastMs = e.lastSyncAt ? new Date(e.lastSyncAt).getTime() : 0;
-            if (!lastMs || nowMs - lastMs > 90_000 || e.lastSyncAt!.slice(0, 10) < todayIso) {
+            if (!lastMs || nowMs - lastMs > 90_000) {
               changed = true;
               return { ...e, currentStatus: 'Offline' as const };
             }
@@ -912,7 +904,7 @@ export default function App() {
         let updatedTimesheets = [...(prev.timesheets || [])];
 
         for (const cs of historicalRecords) {
-          const targetDate = cs.date || cs.sessionStartedAt?.slice(0, 10);
+          const targetDate = cs.date || (cs.sessionStartedAt && businessDate(cs.sessionStartedAt, db?.organization));
           if (!targetDate) continue;
 
           const localEmp = prev.employees.find((e) => {
@@ -928,7 +920,7 @@ export default function App() {
             ? Math.max(0, Math.round(cs.activeSeconds))
             : Math.max(0, Math.round((cs.totalElapsedSeconds || 0) - idleSec));
           const totalSec = activeSec + idleSec;
-          const todayIso = new Date().toISOString().slice(0, 10);
+          const todayIso = businessDate(Date.now(), db?.organization);
           const pingMs = cs.lastPingAt ? new Date(cs.lastPingAt).getTime() : 0;
           const isHistAlive =
             targetDate === todayIso &&
@@ -1483,7 +1475,7 @@ export default function App() {
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = businessDate(Date.now(), db?.organization);
     a.href = url;
     a.download =
       format === 'sql'
@@ -1509,7 +1501,7 @@ export default function App() {
     return (
       <UnifiedLoginView
         onAdminLoginSuccess={async (token, adminUser) => {
-          const today = new Date().toISOString().slice(0, 10);
+          const today = businessDate(Date.now(), db?.organization);
           sessionStorage.setItem('obt_session_authenticated_date', today);
           sessionStorage.setItem('obt_session_active_confirmed', 'true');
           localStorage.removeItem('obt_logged_out');
@@ -1526,7 +1518,7 @@ export default function App() {
           return ok;
         }}
         onEmployeeLoginSuccess={async (sessionData) => {
-          const today = new Date().toISOString().slice(0, 10);
+          const today = businessDate(Date.now(), db?.organization);
           sessionStorage.setItem('obt_session_authenticated_date', today);
           sessionStorage.setItem('obt_session_active_confirmed', 'true');
           localStorage.removeItem('obt_logged_out');
@@ -1902,6 +1894,10 @@ export default function App() {
           {db && activeNav === 'attendance' && (
             <AttendanceView
               db={db}
+              onResumeShift={currentAdmin?.role === 'SUPER_ADMIN' ? async id => {
+                const updated = await apiFetch('/api/attendance/' + encodeURIComponent(id) + '/resume', {method:'POST'});
+                setDb(updated);
+              } : undefined}
               onCorrectAttendance={handleCorrectAttendance}
               onViewReportCard={(emp) => setDayReportEmployee(emp)}
             />
@@ -2005,17 +2001,17 @@ export default function App() {
             attendanceRecord={db.attendanceRecords.find(
               (a) =>
                 a.employeeId === dayReportEmployee.id &&
-                a.date === new Date().toISOString().slice(0, 10)
+                a.date === businessDate(Date.now(), db?.organization)
             )}
             workSession={db.workSessions.find(
               (w) =>
                 w.employeeId === dayReportEmployee.id &&
-                w.date === new Date().toISOString().slice(0, 10)
+                w.date === businessDate(Date.now(), db?.organization)
             )}
             timesheet={db.timesheets.find(
               (t) =>
                 t.employeeId === dayReportEmployee.id &&
-                t.date === new Date().toISOString().slice(0, 10)
+                t.date === businessDate(Date.now(), db?.organization)
             )}
             appUsages={db.applicationUsages}
             db={db}

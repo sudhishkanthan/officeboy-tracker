@@ -1,3 +1,4 @@
+import { businessDate, shiftDate } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   Calendar,
@@ -22,6 +23,7 @@ import {
 } from '../utils/formatters';
 
 interface AttendanceViewProps {
+  onResumeShift?: (id: string) => Promise<void>;
   db: DatabaseState;
   onCorrectAttendance: (
     attendanceId: string,
@@ -47,7 +49,7 @@ const ALL_STATUSES: AttendanceStatus[] = [
 ];
 
 function getWeekRangeLabel(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = new Date(dateStr + 'T12:00:00');
   if (isNaN(d.getTime())) return dateStr;
   const day = d.getDay();
   const diffToMonday = d.getDate() - day + (day === 0 ? -6 : 1);
@@ -66,7 +68,7 @@ function getWeekRangeLabel(dateStr: string): string {
 }
 
 function getMonthLabel(dateStr: string): string {
-  const d = new Date(dateStr);
+  const d = new Date(dateStr + 'T12:00:00');
   if (isNaN(d.getTime())) return dateStr;
   return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
@@ -74,8 +76,11 @@ function getMonthLabel(dateStr: string): string {
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   db,
   onCorrectAttendance,
+  onResumeShift,
   onViewReportCard,
 }) => {
+  const [resuming, setResuming] = useState('');
+  const [notice, setNotice] = useState('');
   const [viewMode, setViewMode] = useState<'daily' | 'weekly' | 'monthly'>('daily');
   const [empFilter, setEmpFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -87,14 +92,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [earlyMins, setEarlyMins] = useState<number>(0);
   const [note, setNote] = useState<string>('');
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const yesterdayStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return d.toISOString().slice(0, 10);
-  }, []);
+  const todayStr = businessDate(Date.now(), db?.organization);
+  const yesterdayStr = shiftDate(todayStr, -1);
 
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  const previousDay = React.useRef(todayStr);
+  React.useEffect(() => {
+    const last = previousDay.current;
+    previousDay.current = todayStr;
+    setSelectedDate(selected => selected === last ? todayStr : selected);
+  }, [todayStr]);
   const [showAllDates, setShowAllDates] = useState<boolean>(false);
 
   // Synthesize unified attendance records so no historical day from workSessions/timesheets is ever lost
@@ -414,8 +421,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           EmployeeCode: emp ? emp.employeeCode : r.employeeId,
           EmployeeName: emp ? emp.name : 'Unknown',
           Status: r.status,
-          FirstLogin: formatTimeShort(r.firstLoginAt),
-          LastLogout: formatTimeShort(r.lastLogoutAt),
+          FirstLogin: formatTimeShort(r.firstLoginAt, db?.organization.timezone),
+          LastLogout: formatTimeShort(r.lastLogoutAt, db?.organization.timezone),
           ActiveHMS: formatDurationHMS(r.activeSeconds),
           IdleHMS: formatDurationHMS(r.idleSeconds),
           TotalTrackedHMS: formatDurationHMS(r.totalTrackedSeconds),
@@ -429,6 +436,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {notice && <p role="status" className="p-3 rounded bg-blue-50 text-blue-900 text-sm">{notice}</p>}
       {/* Top Filter and View Mode Toolbar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         {/* View Mode Tabs: Daily vs Weekly Aspect vs Monthly Aspect */}
@@ -505,7 +513,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   type="button"
                   onClick={() => {
                     const d = new Date(selectedDate);
-                    d.setDate(d.getDate() - 1);
+                    d.setUTCDate(d.getUTCDate() - 1);
                     setSelectedDate(d.toISOString().slice(0, 10));
                     setShowAllDates(false);
                   }}
@@ -529,7 +537,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   type="button"
                   onClick={() => {
                     const d = new Date(selectedDate);
-                    d.setDate(d.getDate() + 1);
+                    d.setUTCDate(d.getUTCDate() + 1);
                     setSelectedDate(d.toISOString().slice(0, 10));
                     setShowAllDates(false);
                   }}
@@ -641,6 +649,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 ) : (
                   dailyFilteredRecords.map((rec) => {
                     const emp = db.employees.find((e) => e.id === rec.employeeId);
+                    const closed = db.workSessions.find(w => w.date === rec.date && w.employeeId === rec.employeeId && w.systemLogoutAt);
                     return (
                       <tr key={rec.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-4 font-mono font-semibold text-slate-900 dark:text-white">
@@ -660,10 +669,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           </span>
                         </td>
                         <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">
-                          {formatTimeShort(rec.firstLoginAt)}
+                          {formatTimeShort(rec.firstLoginAt, db?.organization.timezone)}
                         </td>
                         <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">
-                          {formatTimeShort(rec.lastLogoutAt)}
+                          {formatTimeShort(rec.lastLogoutAt, db?.organization.timezone)}
                         </td>
                         <td className="py-3 px-4 text-right font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                           {formatDurationHMS(rec.totalTrackedSeconds)}
@@ -685,6 +694,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {onResumeShift && closed && rec.lastLogoutAt && !rec.correctedByAdminId && rec.date === todayStr && (
+                              <button type="button" disabled={!!resuming || !!closed.resumeApprovedAt}
+                                title="Approve one return. Tracking restarts at the next employee sign-in."
+                                className="px-2 py-1 rounded bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
+                                onClick={async () => {
+                                  setResuming(rec.id);
+                                  try {
+                                    await onResumeShift(rec.id);
+                                    setNotice((emp?.name || rec.employeeId) + ' can now sign in. Time resumes at sign-in.');
+                                  } catch (err) {
+                                    setNotice(err instanceof Error ? err.message : 'Could not resume shift.');
+                                  } finally { setResuming(''); }
+                                }}>
+                                {closed.resumeApprovedAt ? 'Awaiting sign-in' : resuming === rec.id ? 'Approving…' : 'Resume Shift'}
+                              </button>
+                            )}
                             {onViewReportCard && emp && (
                               <button
                                 type="button"

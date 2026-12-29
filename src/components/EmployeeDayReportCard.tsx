@@ -1,3 +1,4 @@
+import { businessDate } from '../utils/business-time';
 import React, { useState } from 'react';
 import {
   FileText,
@@ -72,7 +73,7 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
   initialDate,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>(
-    initialDate || new Date().toISOString().slice(0, 10)
+    initialDate || businessDate(Date.now(), db?.organization)
   );
   const [currentEmpId, setCurrentEmpId] = useState<string>(initialEmployee?.id || '');
   const [cardMode, setCardMode] = useState<'poster' | 'details'>('poster');
@@ -287,7 +288,7 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
       ctx.fillText('SHIFT IN', cardX + 24, qY + 36);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 32px monospace';
-      ctx.fillText(punchIn ? formatTimeShort(punchIn) : '--:--', cardX + 24, qY + 76);
+      ctx.fillText(punchIn ? formatTimeShort(punchIn, db?.organization.timezone) : '--:--', cardX + 24, qY + 76);
       ctx.restore();
 
       drawRoundRect(cardX + qW + 24, qY, qW, qH, 18, 'rgba(255, 255, 255, 0.12)', 'rgba(255, 255, 255, 0.22)');
@@ -297,7 +298,7 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
       ctx.fillText('SHIFT OUT', cardX + qW + 48, qY + 36);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 32px monospace';
-      ctx.fillText(punchOut ? formatTimeShort(punchOut) : (activeSec > 0 ? 'In Progress' : '--:--'), cardX + qW + 48, qY + 76);
+      ctx.fillText(punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? 'In Progress' : '--:--'), cardX + qW + 48, qY + 76);
       ctx.restore();
 
       // 4. Elevated Footer (leaves ~170px clear space at the bottom, matching original template)
@@ -527,13 +528,13 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
                   <div className="bg-white/10 backdrop-blur-xs border border-white/20 rounded-xl px-2.5 py-1.5 text-white">
                     <div className="text-[9px] uppercase tracking-wider text-cyan-100 font-bold">Shift In</div>
                     <div className="text-xs sm:text-sm font-extrabold font-mono text-white mt-0.5">
-                      {punchIn ? formatTimeShort(punchIn) : '--:--'}
+                      {punchIn ? formatTimeShort(punchIn, db?.organization.timezone) : '--:--'}
                     </div>
                   </div>
                   <div className="bg-white/10 backdrop-blur-xs border border-white/20 rounded-xl px-2.5 py-1.5 text-white">
                     <div className="text-[9px] uppercase tracking-wider text-cyan-100 font-bold">Shift Out</div>
                     <div className="text-xs sm:text-sm font-extrabold font-mono text-white mt-0.5">
-                      {punchOut ? formatTimeShort(punchOut) : (activeSec > 0 ? 'In Progress' : '--:--')}
+                      {punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? 'In Progress' : '--:--')}
                     </div>
                   </div>
                 </div>

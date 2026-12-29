@@ -1,3 +1,4 @@
+import { businessDate, type Schedule } from '../utils/business-time';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Play,
@@ -40,6 +41,9 @@ export interface EmployeeSessionData {
   designation: string;
   serverUrl: string;
   sessionStartedAt: string;
+  schedule?: Schedule;
+  businessDate?: string;
+  counters?: { activeSeconds: number; idleSeconds: number; breakSeconds: number };
   avatarColor?: string;
   companyCode?: string;
   email?: string;
@@ -237,6 +241,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       });
       window.electronAPI?.updateTrayStatus({
         employeeId: session.id,
+        sessionStartedAt: session.sessionStartedAt,
         employeeName: session.name,
         employeeCode: session.employeeCode,
         serverUrl: session.serverUrl,
@@ -266,30 +271,35 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   // Track live active/idle/break seconds without counting offline/sleep gaps, persisted per calendar day
   const endingRef = useRef(false);
   const [endFailed, setEndFailed] = useState(false);
-  const counterDay = useRef(new Date().toISOString().slice(0, 10));
-  const dailyCounterKey = `obt_daily_counters_${session.id}_${new Date().toISOString().slice(0, 10)}`;
+  const day = session.businessDate || businessDate(session.sessionStartedAt, session.schedule);
+  const dailyCounterKey = `obt_shift_${session.companyCode || ''}_${session.id}_${day}`;
   const elapsedSecondsRef = useRef(0);
   const lastTickMsRef = useRef<number>(Date.now());
   const lastPersistTickRef = useRef<number>(0);
 
-  // Restore today's accumulated seconds on same-day restart (never restores yesterday's!)
+  // Use the login business date even when a shift crosses local midnight.
   useEffect(() => {
     try {
-      const todayKey = new Date().toISOString().slice(0, 10);
-      const raw = localStorage.getItem(`obt_daily_counters_${session.id}_${todayKey}`);
+      const todayKey = day;
+      const raw = localStorage.getItem(dailyCounterKey);
+      activeSecondsRef.current = session.counters?.activeSeconds || 0;
+      idleSecondsRef.current = session.counters?.idleSeconds || 0;
+      breakSecondsRef.current = session.counters?.breakSeconds || 0;
+      elapsedSecondsRef.current = activeSecondsRef.current + idleSecondsRef.current + breakSecondsRef.current;
+      setElapsedSeconds(elapsedSecondsRef.current);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.date === todayKey) {
-          activeSecondsRef.current = Math.max(0, Number(parsed.activeSeconds) || 0);
-          idleSecondsRef.current = Math.max(0, Number(parsed.idleSeconds) || 0);
-          breakSecondsRef.current = Math.max(0, Number(parsed.breakSeconds) || 0);
+          activeSecondsRef.current = Math.max(activeSecondsRef.current, Number(parsed.activeSeconds) || 0);
+          idleSecondsRef.current = Math.max(idleSecondsRef.current, Number(parsed.idleSeconds) || 0);
+          breakSecondsRef.current = Math.max(breakSecondsRef.current, Number(parsed.breakSeconds) || 0);
           const total = activeSecondsRef.current + idleSecondsRef.current + breakSecondsRef.current;
           elapsedSecondsRef.current = total;
           setElapsedSeconds(total);
         }
       }
     } catch {}
-  }, [session.id]);
+  }, [session.id, session.sessionStartedAt, dailyCounterKey]);
 
   useEffect(() => {
 
@@ -297,15 +307,8 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
     const updateElapsed = () => {
       const nowDate = new Date();
       const nowMs = nowDate.getTime();
-      const currentDay = nowDate.toISOString().slice(0, 10);
+      const currentDay = day;
       if (endingRef.current) return;
-      if (currentDay !== counterDay.current) {
-        counterDay.current = currentDay;
-        activeSecondsRef.current = idleSecondsRef.current = breakSecondsRef.current = 0;
-        lastTickMsRef.current = nowMs;
-        setElapsedSeconds(0);
-        return;
-      }
       // Cap single tick delta at 5s so PC sleep/hibernation never adds offline hours to shift time
       const deltaSec = Math.min(5, Math.max(0, Math.round((nowMs - lastTickMsRef.current) / 1000)));
       lastTickMsRef.current = nowMs;
@@ -346,7 +349,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
   useEffect(() => {
     const sendHeartbeat = async () => {
       const nowCheck = Date.now();
-      if (endingRef.current || counterDay.current !== new Date(nowCheck).toISOString().slice(0, 10)) return;
+      if (endingRef.current) return;
 
       // Prevent permanent deadlock if a network call somehow stalls >8s
       if (isHeartbeatInFlightRef.current && nowCheck - heartbeatStartedAtRef.current < 8000) return;
@@ -469,7 +472,9 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           employeeId: session.id,
           employeeName: session.name,
           employeeCode: session.employeeCode,
-          serverUrl: session.serverUrl,
+          sessionStartedAt: session.sessionStartedAt,
+          activeSeconds: activeSecondsRef.current, idleSeconds: idleSecondsRef.current, breakSeconds: breakSecondsRef.current,
+          serverUrl: activeServerUrlRef.current || session.serverUrl,
           status: reportStatus,
           activeApp: currentActiveApp,
           productionActive: isCurrentProductive,
@@ -511,6 +516,11 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
                 source: 'lan',
               }),
             });
+            if (res.status === 409) {
+              endingRef.current = true;
+              onLogout();
+              return;
+            }
             if (res.ok) {
               localSynced = true;
               pendingDurationRef.current = 0; // Successfully credited accumulated work seconds
@@ -538,7 +548,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
           const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
           if (compCode && !endingRef.current) {
-            syncEmployeeSessionToFirebase({
+            syncEmployeeSessionToFirebase({ date: day,
               companyCode: compCode,
               employeeId: session.id,
               employeeCode: session.employeeCode,
@@ -594,7 +604,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
 
     const compCode = session.companyCode || localStorage.getItem('obt_company_code') || '';
     if (compCode) {
-      syncEmployeeSessionToFirebase({
+      syncEmployeeSessionToFirebase({ date: day,
         companyCode: compCode,
         employeeId: session.id,
         employeeCode: session.employeeCode,
@@ -648,7 +658,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
     const targetUrl = (activeServerUrlRef.current || session.serverUrl || '').replace(/\/+$/, '');
     const local = targetUrl && !targetUrl.toLowerCase().includes('firebase');
     const end = { employeeId: session.id, reason: 'end-shift', sessionStartedAt: session.sessionStartedAt, endedAt, ...finalCounters };
-    const sendCloudEnd = () => syncEmployeeSessionToFirebase({
+    const sendCloudEnd = () => syncEmployeeSessionToFirebase({ date: day,
       ...end, companyCode: compCode, employeeCode: session.employeeCode, email: session.email,
       name: session.name, status: 'Offline', totalElapsedSeconds: elapsedSecondsRef.current,
       activeApplication: 'Shift Ended', hostname: machineHostname,
@@ -672,7 +682,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
       return;
     }
     try {
-      localStorage.setItem(dailyCounterKey, JSON.stringify({ date: counterDay.current, ...finalCounters }));
+      localStorage.setItem(dailyCounterKey, JSON.stringify({ date: day, ...finalCounters }));
       await window.electronAPI?.setWidgetMode?.(false);
     } finally {
       onLogout();
@@ -814,7 +824,7 @@ export const EmployeeTrackerWidget: React.FC<EmployeeTrackerWidgetProps> = ({
           workSession={{
             id: 'ws_cur',
             employeeId: session.id,
-            date: new Date().toISOString().slice(0, 10),
+            date: day,
             systemLoginAt: session.sessionStartedAt,
             activeSeconds: status === 'Active' ? elapsedSeconds : 0,
             idleSeconds: idleSeconds,

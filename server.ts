@@ -1,4 +1,5 @@
-import { disconnect, finishDay, reopenDay, timeoutMs } from './src/server/attendance.ts';
+import { businessDate, validSchedule } from './src/utils/business-time.ts';
+import { allowLogin, closedShift, disconnect, finishDay, reopenDay, timeoutMs } from './src/server/attendance.ts';
 import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import fs from 'fs';
@@ -468,6 +469,10 @@ async function startServer() {
 
     if (emp && !admin) {
       const now = new Date().toISOString();
+      if (closedShift(store.db, emp.id, businessDate(now, store.db.organization))) {
+        res.status(409).json({ error: "Use employee sign-in after administrator approval." });
+        return;
+      }
       emp.currentStatus = 'Active';
       emp.lastSyncAt = now;
       const dept = store.db.departments.find((d) => d.id === emp.departmentId);
@@ -1046,6 +1051,38 @@ async function startServer() {
   });
 
   // Employee quick access only
+  function checkShift(id: string, now: string, res: Response) {
+    if (allowLogin(store.db, id, now)) return true;
+    res.status(409).json({ code: 'SHIFT_CLOSED', error: 'Shift closed. Ask your administrator to approve Resume Shift before signing in again.' });
+    return false;
+  }
+
+  function schedule() {
+    const { timezone, workStartTime, workEndTime } = store.db.organization;
+    return { timezone, workStartTime, workEndTime };
+  }
+
+  app.post('/api/attendance/:id/resume', requireAdminAuth, requireOwner, (req, res) => {
+    const admin = (req as Request & { adminUser: AdminUser }).adminUser;
+    const att = store.db.attendanceRecords.find(a => a.id === req.params.id);
+    const now = new Date().toISOString();
+    const day = businessDate(now, store.db.organization);
+    const ws = att && closedShift(store.db, att.employeeId, day);
+    if (!att || att.date !== day || !ws || !att.lastLogoutAt || ws.resumeApprovedAt ||
+        att.correctedByAdminId || store.db.timesheets.some(t => t.employeeId === att.employeeId &&
+          t.date === day && t.calculationStatus === 'Corrected')) {
+      res.status(409).json({ error: 'Only a closed, uncorrected shift for this business day can be resumed.' });
+      return;
+    }
+    ws.resumeApprovedBy = admin.id;
+    ws.resumeApprovedAt = now;
+    appendAuditLog(admin, 'SHIFT_RESUME_APPROVED', 'WorkSession', ws.id,
+      'One return authorized for employee ' + att.employeeId + ' after logout at ' + ws.systemLogoutAt, req.ip);
+    persist();
+    io.to('administrators').emit('state:refreshed', store.db);
+    res.json(store.db);
+  });
+
   app.post('/api/auth/pin-unlock', (req, res) => {
     const { pin, username, employeeId, companyCode } = req.body as {
       pin?: string;
@@ -1111,6 +1148,7 @@ async function startServer() {
       '127.0.0.1';
     const clientIp = rawIp.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
     const now = new Date().toISOString();
+    if (!checkShift(emp.id, now, res)) return;
 
     emp.currentStatus = 'Active';
     emp.lanIp = clientIp;
@@ -1124,7 +1162,7 @@ async function startServer() {
       dev.lastHeartbeatAt = now;
     }
 
-    const today = now.slice(0, 10);
+    const today = businessDate(now, store.db.organization);
     reopenDay(store.db, emp.id, now);
     let att = store.db.attendanceRecords.find((a) => a.employeeId === emp!.id && a.date === today);
     if (!att) {
@@ -1157,6 +1195,7 @@ async function startServer() {
       success: true,
       role: 'employee',
       employee: emp,
+      sessionStartedAt: now, schedule: schedule(), businessDate: today,
       department: dept,
       companyCode: store.db.organization.companyCode,
       companyName: store.db.organization.name,
@@ -1888,8 +1927,14 @@ async function startServer() {
       '127.0.0.1';
     const clientIp = rawIp.replace(/^::ffff:/, '').replace(/^::1$/, '127.0.0.1');
     const now = new Date().toISOString();
-    const today = now.slice(0, 10);
+    const today = businessDate(now, store.db.organization);
+    if (!checkShift(emp.id, now, res)) return;
 
+    const returning = closedShift(store.db, emp.id, today);
+    if (returning && !password && !pin) {
+      res.status(401).json({error: 'Employee credentials are required to resume.'});
+      return;
+    }
     emp.currentStatus = 'Active';
     emp.lanIp = clientIp;
     emp.lanConnectedAt = now;
@@ -2068,7 +2113,8 @@ async function startServer() {
       employee: emp,
       department: dept || { id: 'dept-1', name: 'Operations' },
       lanIp: clientIp,
-      sessionStartedAt: now,
+      sessionStartedAt: now, schedule: schedule(), businessDate: today,
+      counters: { activeSeconds: ws.activeSeconds, idleSeconds: ws.idleSeconds, breakSeconds: ws.breakSeconds },
       companyCode: currentCode,
       companyName: store.db.organization.name,
     });
@@ -2132,19 +2178,24 @@ async function startServer() {
 
     const now = new Date().toISOString();
     const nowMs = new Date(now).getTime();
-    const today = now.slice(0, 10);
+    const today = businessDate(now, store.db.organization);
     const cloud = source === 'firebase';
     const incoming = clientLastPingAt ? Date.parse(clientLastPingAt) : NaN;
     const pingMs = cloud ? incoming : nowMs;
-    const targetDate = today;
-    const existing = store.db.workSessions.find(w => w.employeeId === emp.id && w.date === today);
     const loginMs = sessionStartedAt ? Date.parse(sessionStartedAt) : NaN;
+    const connection = sessionStartedAt && store.db.workSessions.find(w =>
+      w.employeeId === emp.id && w.connectionStartedAt === sessionStartedAt);
+    const targetDate = connection ? connection.date : today;
+    const existing = store.db.workSessions.find(w => w.employeeId === emp.id && w.date === targetDate);
+    if (existing?.systemLogoutAt || closedShift(store.db, emp.id, today)) {
+      res.status(409).json({ code: 'SHIFT_CLOSED', error: 'Shift closed. Sign in again after admin approval.' });
+      return;
+    }
     const stale = !Number.isFinite(pingMs) || pingMs > nowMs + 5000 || nowMs - pingMs > timeoutMs ||
       (cloud && pingMs <= Date.parse(emp.lastSyncAt || '')) ||
       (!cloud && Number.isFinite(incoming) && incoming <= Date.parse(existing?.lastClientPingAt || '')) ||
       (existing?.connectionStartedAt && loginMs < Date.parse(existing.connectionStartedAt)) ||
-      (cloud && new Date(pingMs).toISOString().slice(0,10) !== today) ||
-      (existing?.systemLogoutAt && !(loginMs > Date.parse(existing.systemLogoutAt) && loginMs <= pingMs));
+      (cloud && !connection && businessDate(pingMs, store.db.organization) !== today);
     if (stale || !['Active', 'Idle', 'On Break', 'Offline'].includes(status)) {
       res.json({ success: true, ignored: true });
       return;
@@ -2160,8 +2211,7 @@ async function startServer() {
     const effectiveStatus = status;
     const effectiveLastPingAt = new Date(Math.min(pingMs, nowMs)).toISOString();
     const effectiveLoginAt = Number.isFinite(loginMs) && loginMs <= pingMs &&
-      new Date(loginMs).toISOString().slice(0,10) === today ? new Date(loginMs).toISOString() : effectiveLastPingAt;
-    if (existing?.systemLogoutAt) reopenDay(store.db, emp.id, effectiveLoginAt);
+      businessDate(loginMs, store.db.organization) === targetDate ? new Date(loginMs).toISOString() : effectiveLastPingAt;
     const prevStatus = emp.currentStatus;
     emp.currentStatus = effectiveStatus;
     emp.lastSyncAt = effectiveLastPingAt;
@@ -2271,7 +2321,7 @@ async function startServer() {
       store.db.workSessions.push(ws);
     } else {
       if (
-        effectiveLoginAt.slice(0, 10) === targetDate &&
+        businessDate(effectiveLoginAt, store.db.organization) === targetDate &&
         new Date(effectiveLoginAt).getTime() < new Date(ws.systemLoginAt).getTime()
       ) {
         ws.systemLoginAt = effectiveLoginAt;
@@ -2321,7 +2371,7 @@ async function startServer() {
     } else {
       if (
         att.firstLoginAt &&
-        effectiveLoginAt.slice(0, 10) === targetDate &&
+        businessDate(effectiveLoginAt, store.db.organization) === targetDate &&
         new Date(effectiveLoginAt).getTime() < new Date(att.firstLoginAt).getTime()
       ) {
         att.firstLoginAt = effectiveLoginAt;
@@ -2363,7 +2413,7 @@ async function startServer() {
     } else {
       if (
         ts.systemLoginAt &&
-        effectiveLoginAt.slice(0, 10) === targetDate &&
+        businessDate(effectiveLoginAt, store.db.organization) === targetDate &&
         new Date(effectiveLoginAt).getTime() < new Date(ts.systemLoginAt).getTime()
       ) {
         ts.systemLoginAt = effectiveLoginAt;
@@ -2639,6 +2689,7 @@ async function startServer() {
       employeeId: emp.id,
       status: effectiveStatus,
       lastPingAt: effectiveLastPingAt,
+      businessDate: targetDate,
       activeSeconds: ws.activeSeconds,
       idleSeconds: ws.idleSeconds,
       breakSeconds: ws.breakSeconds,
@@ -2670,7 +2721,7 @@ async function startServer() {
       res.status(404).json({ error: 'Unknown employee' });
       return;
     }
-    if (reason !== 'end-shift') {
+    if (reason !== 'end-shift' && reason !== 'shutdown') {
       if (disconnect(store.db, emp)) {
         persist();
         io.to('administrators').emit('state:refreshed', store.db);
@@ -2687,13 +2738,13 @@ async function startServer() {
     }
     const now = new Date(endMs).toISOString();
     const start = new Date(startMs).toISOString();
-    const endDate = now.slice(0,10);
-    const today = store.db.workSessions.some(w => w.employeeId === emp.id && w.date === endDate &&
-      w.connectionStartedAt === start) ? endDate : start.slice(0,10);
+    const today = store.db.workSessions.find(w => w.employeeId === emp.id &&
+      w.connectionStartedAt === start)?.date || businessDate(start, store.db.organization);
     const ws = store.db.workSessions.find(w => w.employeeId === emp.id && w.date === today);
     const finished = finishDay(store.db, emp, now, start, today);
     if (finished) {
       if (ws) {
+        ws.closeReason = reason;
         for (const key of ['activeSeconds', 'idleSeconds', 'breakSeconds'] as const) {
           const value = req.body[key];
           if (Number.isInteger(value) && value >= 0 && value <= 86400) ws[key] = Math.max(ws[key], value);
@@ -2705,7 +2756,7 @@ async function startServer() {
         if (att && !att.correctedByAdminId) Object.assign(att, totals);
         if (ts && ts.calculationStatus !== 'Corrected') Object.assign(ts, totals);
       }
-      activeLanSessions.delete(emp.id);
+      if (emp.currentStatus === 'Offline') activeLanSessions.delete(emp.id);
 
       // Timeline event: SESSION_ENDED
       const sessionEndEv: ActivityEvent = {
@@ -2715,7 +2766,7 @@ async function startServer() {
         date: today,
         timestamp: now,
         eventType: 'SESSION_ENDED',
-        description: `Shift session ended for ${emp.name}`,
+        description: `Shift session ended for ${emp.name} (${reason})`,
         applicationName: 'Office Boy Tracker',
         executableName: 'Office Boy Tracker.exe',
         durationSeconds: 0,
@@ -2741,8 +2792,9 @@ async function startServer() {
       io.to('administrators').emit('employee:lan_disconnected', { employeeId: emp.id });
       io.to('administrators').emit('state:refreshed', store.db);
     }
-    const alreadyEnded = Boolean(ws?.systemLogoutAt && (!ws.connectionStartedAt || start >= ws.connectionStartedAt));
-    res.json({ success: true, confirmed: finished || alreadyEnded });
+    const alreadyEnded = Boolean(ws?.systemLogoutAt && (!ws.connectionStartedAt || start === ws.connectionStartedAt));
+    const superseded = !!ws?.connectionStartedAt && ws.connectionStartedAt > start;
+    res.json({ success: true, confirmed: finished || alreadyEnded, superseded });
   });
 
   // A missing heartbeat changes connectivity only, including after a restart.
@@ -3286,7 +3338,7 @@ async function startServer() {
     };
 
     const now = new Date().toISOString();
-    const todayStr = now.slice(0, 10);
+    const todayStr = businessDate(now, store.db.organization);
     const dur = Math.max(1, Math.min(3600, Number(intervalDurationSeconds) || 30));
 
     dev.isOnline = status !== 'Offline';
@@ -3826,7 +3878,7 @@ async function startServer() {
       return;
     }
 
-    const todayStr = now.slice(0, 10);
+    const todayStr = businessDate(now, store.db.organization);
 
     const session = {
       id: `mon_${Date.now()}`,
@@ -3891,7 +3943,7 @@ async function startServer() {
       id: `ev_${Date.now()}_mon_end`,
       employeeId: session.employeeId,
       workSessionId: null,
-      date: now.slice(0, 10),
+      date: businessDate(now, store.db.organization),
       timestamp: now,
       eventType: 'SCREEN_MONITOR_ENDED',
       description: `Authorized screen monitoring session ended by ${admin.name}`,
@@ -3935,6 +3987,10 @@ async function startServer() {
   app.put('/api/organization', requireAdminAuth, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const updates = req.body;
+    if (!validSchedule({ ...store.db.organization, ...updates })) {
+      res.status(400).json({ error: 'Choose a valid timezone and HH:mm shift hours.' });
+      return;
+    }
     store.db.organization = {
       ...store.db.organization,
       ...updates,
@@ -3989,7 +4045,7 @@ async function startServer() {
   app.get('/api/database/backup', requireAdminAuth, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const format = (req.query.format as string) === 'json' ? 'json' : 'sql';
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = businessDate(Date.now(), store.db.organization);
 
     appendAuditLog(
       admin,

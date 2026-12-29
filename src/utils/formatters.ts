@@ -27,23 +27,23 @@ export function formatHoursDecimal(seconds: number): string {
   return (safe / 3600).toFixed(2);
 }
 
-export function formatTime(iso: string | null | undefined): string {
+export function formatTime(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—';
   try {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return '—';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return d.toLocaleTimeString([], { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit' });
   } catch {
     return '—';
   }
 }
 
-export function formatTimeShort(iso: string | null | undefined): string {
+export function formatTimeShort(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—';
   try {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return '—';
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toLocaleTimeString([], { timeZone, hour: '2-digit', minute: '2-digit' });
   } catch {
     return '—';
   }

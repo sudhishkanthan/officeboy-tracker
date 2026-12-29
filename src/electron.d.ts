@@ -11,6 +11,10 @@ export interface SystemTelemetry {
 }
 
 export interface TrayStatusData {
+  sessionStartedAt?: string;
+  activeSeconds?: number;
+  idleSeconds?: number;
+  breakSeconds?: number;
   employeeId?: string;
   employeeName?: string;
   employeeCode?: string;

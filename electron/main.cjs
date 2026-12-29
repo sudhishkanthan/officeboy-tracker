@@ -448,6 +448,9 @@ function createMainWindow() {
     },
   });
 
+  // Windows emits the confirmed session end on BrowserWindow, not app.
+  mainWindow.on('session-end', recordShutdown);
+
   // Allow Firebase Auth and Google OAuth popup windows
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const isOAuthPopup =
@@ -554,6 +557,7 @@ async function waitForServerAndLoad(url, portToUse) {
 
     if (isUp) {
       clearInterval(pollInterval);
+      await pendingEnds.retry().catch(console.warn);
       const elapsed = Date.now() - startTime;
       const remainingWait = Math.max(0, MIN_SPLASH_TIME - elapsed);
 
@@ -1095,6 +1099,8 @@ ipcMain.handle('window:set-widget-mode', (_event, isWidgetMode) => {
       const { width, height } = primaryDisplay.workAreaSize;
       mainWindow.setPosition(Math.max(20, width - 360), Math.max(20, height - 210));
     } else {
+      currentTrayData = { employeeName:'Unassigned', status:'Standby' };
+      updateTrayMenu();
       mainWindow.setAlwaysOnTop(false);
       mainWindow.setMinimumSize(1080, 700);
       mainWindow.setSize(1440, 900);
@@ -1125,7 +1131,8 @@ ipcMain.handle('app:show-notification', (_event, { title, body }) => {
 
 ipcMain.handle('tray:update-status', (_event, statusData) => {
   if (statusData) {
-    currentTrayData = { ...currentTrayData, ...statusData };
+    currentTrayData = statusData.sessionStartedAt && statusData.sessionStartedAt !== currentTrayData.sessionStartedAt
+      ? { ...statusData } : { ...currentTrayData, ...statusData };
     updateTrayMenu();
   }
   return true;
@@ -1348,10 +1355,30 @@ function notifyServerDisconnectSync() {
   });
 }
 
-// Quitting, suspending or restarting does not prove that the shift ended.
-app.on('session-end', notifyServerDisconnectSync);
+const pendingEnds = require('./shift-end.cjs').shutdownQueue(
+  path.join(app.getPath('userData'), 'pending-shift-ends'),
+  async (origin, event) => {
+    const response = await fetch(origin + '/api/employee/lan-disconnect', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(event), signal: AbortSignal.timeout(3000), redirect: 'error',
+    });
+    if (!response.ok) throw new Error('Host returned ' + response.status);
+    return response.json();
+  }
+);
+let recordedStart;
+function recordShutdown() {
+  if (!currentTrayData.sessionStartedAt || recordedStart === currentTrayData.sessionStartedAt) return;
+  try {
+    pendingEnds.record(currentTrayData);
+    recordedStart = currentTrayData.sessionStartedAt;
+  } catch (error) {
+    console.error('[Attendance] Could not record shutdown', error);
+  }
+}
+setInterval(() => pendingEnds.retry().catch(console.warn), 30000).unref();
 if (powerMonitor) {
-  powerMonitor.on('shutdown', notifyServerDisconnectSync);
+  powerMonitor.on('shutdown', recordShutdown);
   powerMonitor.on('suspend', notifyServerDisconnectSync);
 }
 
@@ -1373,6 +1400,8 @@ function triggerQuickToggle() {
   console.log('[Shortcut] Quick toggle login screen triggered (Windows+@)');
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
+      currentTrayData = { employeeName:'Unassigned', status:'Standby' };
+      updateTrayMenu();
       mainWindow.setAlwaysOnTop(false);
       mainWindow.setMinimumSize(1080, 700);
       mainWindow.setSize(1440, 900);

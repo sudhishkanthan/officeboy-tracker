@@ -66,10 +66,12 @@ npm run dev
 # Open http://localhost:3000 in your browser
 ```
 
-## Attendance and reconnects
+## Attendance, shutdown and returning to work
 
-Update the server and employee widget together. Use **End Shift** in the widget or tray to record a logout. Older widgets send a generic disconnect that now leaves the shift pending. Quitting, suspending, losing network access or missing heartbeats for over 90 seconds can mark a computer offline. The server checks every 30 seconds. Timesheets show **Pending sync** without an explicit logout.
+Update the server, dashboard and Windows client together. **End Shift** and a confirmed Windows session end (shutdown, restart or sign-out) close the current shift. Closing the app, sleep and connection loss only affect connectivity. The LAN desktop client records the shutdown time locally before sending it. If delivery fails, it retries at startup and every 30 seconds while running. A sudden power cut cannot produce a Windows session-end event. Review pending records manually if the computer never reconnects. Firebase-only clients without a LAN host should use **End Shift** before shutdown.
 
-If the widget shows **Not synced · Retry**, keep it open, reconnect and retry. A reconnect within the day preserves the first login and reconciles reported daily counters. A new sign-in after a confirmed logout increases the session count. No work time is inferred from the length of a network outage. Daily records still use UTC boundaries. Reconcile missing clock-outs separately before using reports for payroll.
+For a return during the same business day, a Super Admin opens **Attendance → Daily → Resume Shift**. This records approval in the audit log and changes the button to **Awaiting sign-in**. The next successful employee login consumes approval. The first login and accumulated totals stay intact, and the gap between sessions is excluded. An approval is specific to one closed shift. A new business day does not need approval.
 
-Run `node tests/attendance.mjs` with Node 24 to exercise the LAN handlers using an in-memory clock and simulated transports.
+Configure the timezone and working hours under organization settings. UTC timestamps remain unchanged. Business dates use the configured timezone, defaulting to Asia/Kolkata. For an overnight schedule such as 21:00 to 06:00, new logins up to and including the end minute belong to the preceding date. The active LAN session keeps its starting date across midnight. Existing historical records are not reclassified.
+
+Run `node tests/attendance.mjs` and `node tests/shift-end.mjs` with Node 24 to test the attendance handlers, timezone boundaries and shutdown queue. Verify real Windows shutdown and restart on a test workstation before deployment.

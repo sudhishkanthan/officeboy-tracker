@@ -1,3 +1,4 @@
+import { businessDate, shiftDate } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   Download,
@@ -49,7 +50,7 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({ db }) => {
   const [viewMode, setViewMode] = useState<'categorized' | 'detailed'>('categorized');
 
   // Date Filtering State
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = businessDate(Date.now(), db?.organization);
   const [dateFilterMode, setDateFilterMode] = useState<
     'ALL' | 'TODAY' | 'YESTERDAY' | 'LAST_7_DAYS' | 'THIS_MONTH' | 'CUSTOM'
   >('ALL');
@@ -66,11 +67,11 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({ db }) => {
       }
       if (dateFilterMode === 'TODAY' && u.date !== todayStr) return false;
       if (dateFilterMode === 'YESTERDAY') {
-        const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        const yest = shiftDate(todayStr,-1);
         if (u.date !== yest) return false;
       }
       if (dateFilterMode === 'LAST_7_DAYS') {
-        const d7 = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+        const d7 = shiftDate(todayStr,-6);
         if (u.date < d7 || u.date > todayStr) return false;
       }
       if (dateFilterMode === 'THIS_MONTH') {
@@ -227,7 +228,7 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({ db }) => {
   const handleExportCsv = () => {
     if (filteredUsages.length === 0) return;
     exportSafeCsv(
-      `application-usage-categorized-${new Date().toISOString().slice(0, 10)}.csv`,
+      `application-usage-categorized-${businessDate(Date.now(), db?.organization)}.csv`,
       displayedApps.map((a) => {
         const pct = totalUsageSeconds > 0 ? ((a.durationSeconds / totalUsageSeconds) * 100).toFixed(1) + '%' : '0%';
         return {
@@ -240,8 +241,8 @@ export const AppUsageView: React.FC<AppUsageViewProps> = ({ db }) => {
           TotalMouseClicks: a.mouseEvents,
           TotalKeystrokes: a.keyboardEvents,
           ActiveEmployeesCount: a.employeeIds.size,
-          FirstUsedAt: a.firstUsedAt ? formatTimeShort(a.firstUsedAt) : '—',
-          LastUsedAt: a.lastUsedAt ? formatTimeShort(a.lastUsedAt) : '—',
+          FirstUsedAt: a.firstUsedAt ? formatTimeShort(a.firstUsedAt, db?.organization.timezone) : '—',
+          LastUsedAt: a.lastUsedAt ? formatTimeShort(a.lastUsedAt, db?.organization.timezone) : '—',
         };
       }),
       db.organization.csvDelimiter,

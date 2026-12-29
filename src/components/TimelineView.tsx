@@ -1,3 +1,4 @@
+import { businessDate, localParts } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   Calendar,
@@ -54,14 +55,8 @@ function formatTimePillDuration(seconds: number): string {
   return `${seconds}s`;
 }
 
-function parseSecondsFromMidnight(isoString: string): number {
-  const d = new Date(isoString);
-  if (isNaN(d.getTime())) return 0;
-  return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
-}
-
 function formatHourAmPm(sec: number): string {
-  let hours = Math.floor(sec / 3600);
+  let hours = Math.floor(sec / 3600) % 24;
   const minutes = Math.floor((sec % 3600) / 60);
   const ampm = hours >= 12 ? 'pm' : 'am';
   hours = hours % 12;
@@ -81,7 +76,7 @@ function parseHourStringToSeconds(hourStr: string): number {
 }
 
 export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = businessDate(Date.now(), db?.organization);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [selectedHour, setSelectedHour] = useState<string>('All');
   const [selectedEmpFilter, setSelectedEmpFilter] = useState<string>('ALL');
@@ -91,6 +86,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
   const [storylineFilter, setStorylineFilter] = useState<Record<string, 'ALL' | 'Productive' | 'Neutral' | 'Unproductive' | 'IdleBreak'>>({});
   const [hoveredSeg, setHoveredSeg] = useState<{ seg: TimelineSegment; x: number; y: number } | null>(null);
   const [showEventLog, setShowEventLog] = useState<boolean>(false);
+
+  const seconds = (hm: string) => Number(hm.split(':')[0]) * 3600 + Number(hm.split(':')[1]) * 60;
+  const start = seconds(db.organization.workStartTime || '09:30');
+  const end = seconds(db.organization.workEndTime || '18:30');
+  const overnight = start > end;
+  const hourPosition = (label: string) => {
+    const value = parseHourStringToSeconds(label);
+    return overnight && value < start ? value + 86400 : value;
+  };
+  const parseSecondsFromMidnight = (iso: string) => {
+    const local = localParts(iso,db.organization);
+    return local.minutes * 60 + local.seconds + (local.day > selectedDate ? 86400 : 0);
+  };
 
   // Active employees
   const employeesToRender = useMemo(() => {
@@ -338,15 +346,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
     }
   };
 
-  // Zoom bounds in seconds from midnight
-  // Work Hours: 08:00 AM (28800) to 08:00 PM (72000) = 43200 seconds (12h)
-  // Full Day: 12:00 AM (0) to 11:59 PM (86400) = 86400 seconds (24h)
-  const rangeStartSec = zoomMode === 'workHours' ? 8 * 3600 : 0;
-  const rangeEndSec = zoomMode === 'workHours' ? 20 * 3600 : 86400;
+  const rangeStartSec = zoomMode === 'workHours' ? start : overnight ? start : 0;
+  const rangeEndSec = zoomMode === 'workHours' ? end + (end <= start ? 86400 : 0) : rangeStartSec + 86400;
   const totalRangeSec = rangeEndSec - rangeStartSec;
 
   // Selected hour filter in seconds
-  const selectedHourSec = selectedHour === 'All' ? -1 : parseHourStringToSeconds(selectedHour);
+  const selectedHourSec = selectedHour === 'All' ? -1 : hourPosition(selectedHour);
 
   return (
     <div className="space-y-6">
@@ -358,7 +363,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
               <Clock className="w-5 h-5 text-[#0284C7]" />
               <span>Activity Timeline</span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold uppercase">
-                {zoomMode === 'workHours' ? 'Workday View (8am – 8pm)' : 'Full 24h View'}
+                {zoomMode === 'workHours' ? 'Scheduled work hours' : 'Full 24h View'}
               </span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -379,7 +384,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
                 }`}
               >
                 <ZoomIn className="w-3.5 h-3.5" />
-                <span>Work Hours (8am - 8pm)</span>
+                <span>Work Hours ({db.organization.workStartTime} – {db.organization.workEndTime})</span>
               </button>
               <button
                 type="button"
@@ -464,7 +469,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
             All Hours
           </button>
           {HOURS_LIST.map((hr) => {
-            const hrSec = parseHourStringToSeconds(hr);
+            const hrSec = hourPosition(hr);
             const isOutOfZoom =
               zoomMode === 'workHours' && (hrSec < rangeStartSec || hrSec > rangeEndSec);
 
@@ -1327,7 +1332,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({ db }) => {
                     >
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-900 dark:text-white">
-                          {formatTime(ev.timestamp)}
+                          {formatTime(ev.timestamp, db?.organization.timezone)}
                         </span>
                         <span className="text-slate-400">·</span>
                         <span className="text-[#0284C7] font-semibold">{ev.eventType}</span>

@@ -186,6 +186,9 @@ export interface AgentHeartbeat {
 }
 
 export interface WorkSession {
+  resumeApprovedBy?: string;
+  resumeApprovedAt?: string;
+  closeReason?: 'shutdown' | 'end-shift';
   connectionStartedAt?: string;
   lastClientPingAt?: string;
   id: string;

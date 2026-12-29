@@ -317,10 +317,15 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             }),
           }, 3500);
 
+          if (res.status === 409) {
+            setAutoStartError('Shift closed. Ask your administrator to select Resume Shift, then sign in again.');
+            setAutoStarting(false);
+            return;
+          }
           if (res.ok) {
             const data = await res.json();
             if (data.employee) {
-              const todayPrefix = new Date().toISOString().slice(0, 10);
+
               const rawStart = data.sessionStartedAt || new Date().toISOString();
               const resolvedCompCode = data.companyCode || savedProfile.companyCode;
               const sessionData: EmployeeSessionData = {
@@ -330,7 +335,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                 departmentName: data.department?.name || 'Operations',
                 designation: data.employee.designation || savedProfile.designation || 'Staff Member',
                 serverUrl: server,
-                sessionStartedAt: rawStart.slice(0, 10) === todayPrefix ? rawStart : new Date().toISOString(),
+                sessionStartedAt: rawStart, businessDate: data.businessDate, schedule: data.schedule, counters: data.counters,
                 avatarColor: data.employee.avatarColor || savedProfile.avatarColor || '#15437E',
                 companyCode: resolvedCompCode,
                 email: data.employee.email || savedProfile.usernameOrEmail,
@@ -389,23 +394,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           }
         } catch { }
 
-        if (!loginDone && savedProfile.employeeSession) {
-          const todayPrefix = new Date().toISOString().slice(0, 10);
-          const refreshedSession: EmployeeSessionData = {
-            ...savedProfile.employeeSession,
-            sessionStartedAt:
-              savedProfile.employeeSession.sessionStartedAt?.slice(0, 10) === todayPrefix
-                ? savedProfile.employeeSession.sessionStartedAt
-                : new Date().toISOString(),
-            hostname: realHostname || savedProfile.employeeSession.hostname,
-          };
-          saveUserProfile({
-            ...savedProfile,
-            employeeSession: refreshedSession,
-          });
-          await onEmployeeLoginSuccess(refreshedSession);
-          loginDone = true;
-        } else if (!loginDone) {
+        if (!loginDone) {
           setAutoStartError('Unable to auto-connect to workplace host or cloud. Please check your internet connection.');
         }
       } else {
@@ -551,6 +540,11 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           }),
         }, 4000);
 
+        if (res.status === 409) {
+          setEmpLoginError('Shift closed. Ask your administrator to select Resume Shift, then sign in again.');
+          setEmpLoginLoading(false);
+          return;
+        }
         if (res.ok) {
           const data = await res.json();
           success = true;
@@ -564,6 +558,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
             designation: data.employee.designation || 'Staff Member',
             serverUrl: server,
             sessionStartedAt: data.sessionStartedAt || new Date().toISOString(),
+            businessDate: data.businessDate, schedule: data.schedule, counters: data.counters,
             avatarColor: data.employee.avatarColor || '#15437E',
             companyCode: resolvedCompCode,
             email: data.employee.email || user,

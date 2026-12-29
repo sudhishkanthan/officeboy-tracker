@@ -1,3 +1,4 @@
+import { businessDate, shiftDate, localParts } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
   Users,
@@ -70,12 +71,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [hubTab, setHubTab] = useState<'TELEMETRY' | 'AUDIT'>('TELEMETRY');
   const [hubIndex, setHubIndex] = useState(0);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const yesterdayStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return d.toISOString().slice(0, 10);
-  }, []);
+  const todayStr = businessDate(Date.now(), db?.organization);
+  const yesterdayStr = shiftDate(todayStr, -1);
 
   const isDateInSelectedRange = (dateStr: string): boolean => {
     if (datePreset === 'today') return dateStr === todayStr;
@@ -128,7 +125,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Dynamic Greeting based on time of day
   const greetingTime = useMemo(() => {
-    const hr = new Date().getHours();
+    const hr = Math.floor(localParts(Date.now(), db.organization).minutes / 60);
     if (hr < 12) return 'Good Morning';
     if (hr < 17) return 'Good Afternoon';
     return 'Good Evening';
@@ -275,8 +272,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         Designation: r.emp.designation,
         'Current Status': r.emp.currentStatus,
         Workstation: r.device ? `${r.device.hostname} (${r.device.deviceCode})` : 'Unassigned',
-        'First Login': formatTimeShort(r.firstLoginAt),
-        'Last Activity': formatTimeShort(r.lastActivityAt),
+        'First Login': formatTimeShort(r.firstLoginAt, db?.organization.timezone),
+        'Last Activity': formatTimeShort(r.lastActivityAt, db?.organization.timezone),
         'Current Application': r.currentApp,
         'Active Duration': formatDurationHMS(r.activeSec),
         'Idle Duration': formatDurationHMS(r.idleSec),
@@ -531,7 +528,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <span className="text-slate-600 dark:text-slate-300">{log.details}</span>
                   </div>
                   <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                    {formatTimeShort(log.timestamp)}
+                    {formatTimeShort(log.timestamp, db?.organization.timezone)}
                   </span>
                 </div>
               ))}
@@ -836,11 +833,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </td>
 
                       <td className="py-3.5 px-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                        {formatTimeShort(row.firstLoginAt)}
+                        {formatTimeShort(row.firstLoginAt, db?.organization.timezone)}
                       </td>
 
                       <td className="py-3.5 px-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                        {formatTimeShort(row.lastActivityAt)}
+                        {formatTimeShort(row.lastActivityAt, db?.organization.timezone)}
                       </td>
 
                       <td className="py-3.5 px-3 text-slate-700 dark:text-slate-300 max-w-[200px] truncate">
