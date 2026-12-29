@@ -1271,12 +1271,18 @@ export default function App() {
     await loadBootstrap();
   };
 
-  const handleRestoreBackup = async (snapshot: Partial<DatabaseState>) => {
-    const updated = await apiFetch('/api/database/restore', {
+  const listArchives = useCallback(() => apiFetch('/api/database/archives'), [apiFetch]);
+  const handleRestoreBackup = async (snapshot: unknown) => {
+    await apiFetch('/api/database/restore', {
       method: 'POST',
       body: JSON.stringify(snapshot),
     });
-    setDb(updated);
+    sessionStorage.removeItem('obt_selfhosted_token');
+    sessionStorage.removeItem('obt_device_bound_admin');
+    setAuthToken('');
+    setCurrentAdmin(null);
+    setDb(null);
+    window.alert('Restore complete. Sign in again with your current administrator account.');
   };
 
   // 1. Quick-Toggle Mode (Windows + @) or Unauthenticated: Render Unified Login Screen
@@ -1711,6 +1717,7 @@ export default function App() {
               onDeleteAdminUser={handleDeleteAdminUser}
               onChangePassword={handleChangePassword}
               onDownloadBackup={handleDownloadBackup}
+              listArchives={listArchives}
               onRestoreBackup={handleRestoreBackup}
             />
           )}

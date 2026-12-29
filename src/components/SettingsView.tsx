@@ -32,7 +32,9 @@ import { formatDateTime } from '../utils/formatters';
 import { isFirebaseConfigured, syncDatabaseToFirebase } from '../services/firebase';
 import { FirebaseConfigModal } from './FirebaseConfigModal';
 
+type Archive = { name: string; kind: string; createdAt: string };
 interface SettingsViewProps {
+  listArchives: () => Promise<Archive[]>;
   db: DatabaseState;
   currentAdmin: AdminUser | null;
   onUpdateOrganization: (updates: Partial<Organization>) => Promise<void>;
@@ -46,7 +48,7 @@ interface SettingsViewProps {
   onDeleteAdminUser?: (adminId: string) => Promise<void>;
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   onDownloadBackup: (format: 'sql' | 'json') => Promise<void>;
-  onRestoreBackup: (snapshot: Partial<DatabaseState>) => Promise<void>;
+  onRestoreBackup: (snapshot: unknown) => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -58,6 +60,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onChangePassword,
   onDownloadBackup,
   onRestoreBackup,
+  listArchives,
 }) => {
   const org = db.organization;
   const [activeTab, setActiveTab] = useState<
@@ -200,20 +203,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const owner = currentAdmin?.role === 'SUPER_ADMIN';
+  const [archives, setArchives] = useState<Archive[]>([]);
+  const [restoring, setRestoring] = useState(false);
+  React.useEffect(() => {
+    if (!owner || activeTab !== 'admins_backup') return;
+    let disposed = false;
+    listArchives().then(rows => {
+      if (!disposed) setArchives(rows);
+    }).catch(() => {
+      if (!disposed) setErrorBanner('Could not load local backups.');
+    });
+    return () => { disposed = true; };
+  }, [owner, activeTab, listArchives]);
+
+  const restore = async (source: File | Archive) => {
+    if (restoring || !owner || !window.confirm('Restore ' + source.name +
+      '? This replaces workspace records and disconnects current sessions. A safety copy will be saved first.')) return;
+    setRestoring(true);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Partial<DatabaseState>;
-      await onRestoreBackup(parsed);
-      notifySuccess('Self-hosted database snapshot restored and verified.');
+      await onRestoreBackup(source instanceof File ? JSON.parse(await source.text()) : { name: source.name });
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : 'Invalid JSON database backup file.'
-      );
+      setErrorBanner(err instanceof Error ? err.message : 'Invalid JSON backup file.');
     } finally {
-      e.target.value = '';
+      setRestoring(false);
     }
   };
 
@@ -223,10 +236,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Self-Hosted Configuration, Admin Accounts, PostgreSQL Backup &amp; Audit Logs
+            Configuration, Admin Accounts, Backup &amp; Audit Logs
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            All employee telemetry, credentials, and backups remain 100% under organization control with zero Google or Firebase dependencies
+            Manage local records, access and cloud synchronization.
           </p>
         </div>
 
@@ -633,10 +646,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Database className="w-4 h-4 text-blue-600" />
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Self-Hosted PostgreSQL Data Ownership, Backup &amp; Restore
+                  Workspace Backup &amp; Restore
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Export SQL dumps or restore full relational snapshots without third-party cloud lock-in
+                  Keep exported files private. Daily backups run while the host is running.
                 </p>
               </div>
             </div>
@@ -661,10 +674,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-2">
+            {owner && <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-900 dark:text-white">
-                  Restore Relational Database Snapshot (.json)
+                  Restore verified workspace backup (.json)
                 </span>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
@@ -672,22 +685,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <input
                     type="file"
                     accept=".json,application/json"
-                    onChange={handleRestoreFileChange}
+                    disabled={restoring}
+                    onChange={e => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void restore(file);
+                    }}
                     className="hidden"
                   />
                 </label>
               </div>
               <p className="text-[11px] text-slate-500">
-                CLI PostgreSQL Backup &amp; Restore commands for self-hosted production servers:
+                The host keeps 30 daily backups and 5 pre-restore copies. Restore keeps current admin accounts, workspace settings and audit logs.
               </p>
-              <pre className="p-2.5 rounded bg-slate-950 text-slate-200 font-mono text-[10px] overflow-x-auto">
-{`# Backup local PostgreSQL database
-pg_dump -h 127.0.0.1 -U postgres -d office_boy_tracker -F c -f obt_backup.dump
-
-# Restore local PostgreSQL database
-pg_restore -h 127.0.0.1 -U postgres -d office_boy_tracker --clean obt_backup.dump`}
-              </pre>
-            </div>
+              <div className="max-h-40 overflow-auto">
+                {archives.map(item => (
+                  <div key={item.name} className="flex justify-between py-2 text-xs">
+                    <span>{item.kind === 'daily' ? 'Daily' : 'Before restore'} · {new Date(item.createdAt).toLocaleString()}</span>
+                    <button type="button" className="text-blue-600 font-semibold" disabled={restoring}
+                      onClick={() => void restore(item)}>Restore</button>
+                  </div>
+                ))}
+              </div>
+            </div>}
 
             {/* Google Firebase Realtime Cloud Sync Card */}
             <div className="p-4 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-slate-800 border border-blue-200 dark:border-blue-800 space-y-3">

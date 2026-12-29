@@ -1,4 +1,4 @@
-import { atomicWrite, checkpoint, digest, snapshots } from './durable-json.ts';
+import { archives, atomicWrite, checkpoint, digest, snapshots } from './durable-json.ts';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -11,7 +11,7 @@ import type {
 const DATA_DIR = process.env.OBT_DATA_DIR
   ? path.resolve(process.env.OBT_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'office-boy-relational-db.json');
+export const DB_PATH = path.join(DATA_DIR, 'office-boy-relational-db.json');
 
 export interface StoredAdminCredential {
   adminId: string;
@@ -180,7 +180,7 @@ function readExistingStore(): PersistentStorePayload | undefined {
   expected = undefined;
   lastCheckpoint = 0;
   // After adoption, legacy mirrors must never resurrect an old or reset workspace.
-  if (snapshots(DB_PATH).length) {
+  if (snapshots(DB_PATH).length || archives(DB_PATH).length) {
     const raw = fs.readFileSync(DB_PATH, 'utf8');
     const item = parseStore(raw, DB_PATH);
     expected = digest(raw);
@@ -270,7 +270,7 @@ export function loadDatabaseFromDisk(): PersistentStorePayload {
   }
 }
 
-function cleanPayloadForDisk(payload: PersistentStorePayload): PersistentStorePayload {
+export function cleanPayloadForDisk(payload: PersistentStorePayload): PersistentStorePayload {
   if (!payload || !payload.db) return payload;
   const sessions = payload.db.monitoringSessions;
   if (!Array.isArray(sessions) || sessions.length === 0) return payload;
@@ -291,7 +291,7 @@ function cleanPayloadForDisk(payload: PersistentStorePayload): PersistentStorePa
   };
 }
 
-function currentPrimary() {
+export function currentPrimary() {
   const raw = fs.readFileSync(DB_PATH, 'utf8');
   if (!expected || digest(raw) !== expected) {
     throw new Error('Database changed outside this process. Stop and inspect the primary before restarting.');

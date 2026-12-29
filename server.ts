@@ -1,3 +1,4 @@
+import { listBackups, manualBackup, prepareRestore, saveArchive } from './src/server/backups.ts';
 import { reconcileInput } from './src/utils/lan-recovery.ts';
 import { timeTotals } from './src/utils/time-accounting.ts';
 import { businessDate, validSchedule } from './src/utils/business-time.ts';
@@ -230,6 +231,7 @@ async function startServer() {
     next();
   });
 
+  app.use('/api/database/restore', requireAdminAuth, requireOwner, express.json({ limit: '100mb' }));
   app.use(express.json({ limit: '15mb' }));
 
   // In-memory rate limiter per IP for API endpoints
@@ -1230,7 +1232,7 @@ async function startServer() {
       const newId = `emp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       emp = {
         id: newId,
-        organizationId: 'org_main',
+        organizationId: store.db.organization.id,
         employeeCode: `EMP-${cleanUsername.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
         name: displayName || cleanUsername.charAt(0).toUpperCase() + cleanUsername.slice(1),
         email: email || `${cleanUsername}@officeboy.local`,
@@ -4065,7 +4067,19 @@ async function startServer() {
   });
 
   // ==========================================================================
-  // 6. SELF-HOSTED POSTGRESQL DATABASE BACKUP & RESTORE
+  // Take the first available local-day copy even after a missed midnight.
+  function dailyBackup() {
+    try { saveArchive('daily'); }
+    catch (error) { console.error('Daily backup failed. Will retry in 15 minutes.', error); }
+  }
+  dailyBackup();
+  setInterval(dailyBackup, 15 * 60_000).unref();
+
+  app.get('/api/database/archives', requireAdminAuth, requireOwner, (_req, res) => {
+    res.json(listBackups(store.db.organization.id));
+  });
+
+  // 6. SELF-HOSTED DATABASE BACKUP & RESTORE
   // ==========================================================================
   app.get('/api/database/backup', requireAdminAuth, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
@@ -4088,7 +4102,7 @@ async function startServer() {
         'Content-Disposition',
         `attachment; filename="office-boy-tracker-backup-${dateStamp}.json"`
       );
-      res.send(JSON.stringify(store.db, null, 2));
+      res.send(JSON.stringify(manualBackup(store)));
       return;
     }
 
@@ -4101,48 +4115,35 @@ async function startServer() {
     res.send(sqlDump);
   });
 
-  app.post('/api/database/restore', requireAdminAuth, (req, res) => {
+  app.post('/api/database/restore', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
-    if (admin.role !== 'SUPER_ADMIN') {
-      res.status(403).json({ error: 'Only SUPER_ADMIN accounts can restore database snapshots.' });
+    let candidate: typeof store;
+    try {
+      candidate = prepareRestore(store, req.body);
+    } catch {
+      res.status(400).json({ error: 'Invalid, damaged or incompatible backup. Select a verified backup for this workspace.' });
       return;
     }
-
-    const snapshot = req.body as Partial<DatabaseState>;
-    if (!snapshot || !snapshot.organization || !Array.isArray(snapshot.employees)) {
-      res.status(400).json({ error: 'Invalid database backup JSON payload.' });
+    const previous = store;
+    try {
+      const safety = saveArchive('safety');
+      if (!safety) throw new Error('Safety copy unavailable');
+      store = candidate;
+      appendAuditLog(admin, 'DATABASE_RESTORED', 'Organization', store.db.organization.id,
+        'Workspace restored. Previous state saved in ' + safety, req.ip);
+      persist();
+    } catch (error) {
+      store = previous;
+      console.error('Restore stopped', error);
+      res.status(500).json({ error: 'Restore could not be verified. Check disk space and the server log before retrying.' });
       return;
     }
-
-    checkpointDatabase();
-    // Preserve active admin users so the administrator is not locked out
-    store.db = {
-      ...store.db,
-      ...snapshot,
-      adminUsers:
-        Array.isArray(snapshot.adminUsers) && snapshot.adminUsers.length > 0
-          ? snapshot.adminUsers
-          : store.db.adminUsers,
-      demoDataLoaded: false,
-    };
-
+    activeLanSessions.clear();
+    pendingGoogleAuthSessions.clear();
     revokeSessions();
-    // Ensure no device falsely claims to be online upon restore
-    store.db.devices.forEach((d) => {
-      d.isOnline = false;
-    });
-
-    appendAuditLog(
-      admin,
-      'DATABASE_RESTORED',
-      'Organization',
-      store.db.organization.id,
-      `Restored database snapshot (${store.db.employees.length} employees, ${store.db.devices.length} devices).`,
-      req.ip
-    );
-    persist();
-    io.to('administrators').emit('state:refreshed', store.db);
-    res.json(store.db);
+    io.disconnectSockets(true);
+    activeAgentSockets.clear();
+    res.json({ restored: true });
   });
 
   // Factory Reset / Clear All Database & Workspace Data
@@ -4164,8 +4165,8 @@ async function startServer() {
       organization: org,
       adminUsers: [],
       departments: [
-        { id: 'dept-1', organizationId: 'org_main', name: 'Operations', code: 'OPS', managerName: 'Admin', description: 'Core Operations', createdAt: now },
-        { id: 'dept-2', organizationId: 'org_main', name: 'Administration', code: 'ADM', managerName: 'Admin', description: 'Office Administration', createdAt: now },
+        { id: 'dept-1', organizationId: org.id, name: 'Operations', code: 'OPS', managerName: 'Admin', description: 'Core Operations', createdAt: now },
+        { id: 'dept-2', organizationId: org.id, name: 'Administration', code: 'ADM', managerName: 'Admin', description: 'Office Administration', createdAt: now },
       ],
       teams: [],
       employees: [],

@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseStore } from '../src/server/store.ts';
-import { atomicWrite, backupDir, readSnapshot, snapshots } from '../src/server/durable-json.ts';
+import { archives, atomicWrite, backupDir, readSnapshot, snapshots } from '../src/server/durable-json.ts';
 
 const [, , file, name, confirm] = process.argv;
 if (!file || !path.isAbsolute(file)) throw new Error('Supply the absolute primary database path.');
-const names = snapshots(file);
+const names = [...snapshots(file), ...archives(file)];
 function inspect(entry) {
   const source = path.join(backupDir(file), entry);
   const raw = readSnapshot(source);
