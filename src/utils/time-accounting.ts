@@ -1,4 +1,4 @@
-import type { DatabaseState, WorkSession, Timesheet, AttendanceRecord, ApplicationUsage } from '../types';
+import type { DatabaseState, WorkSession, Timesheet, AttendanceRecord } from '../types';
 
 type Counters = Pick<WorkSession, 'activeSeconds' | 'idleSeconds' | 'breakSeconds'>;
 const seconds = (n: number) => Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
@@ -20,14 +20,14 @@ export function isTrackerApp(exe = '', name = '') {
 }
 
 type Day = { employeeId: string; date: string; ts?: Timesheet; att?: AttendanceRecord;
-  sessions: Map<string, WorkSession>; apps: ApplicationUsage[] };
+  sessions: Map<string, WorkSession>; productive: number; unproductive: number; observed: number };
 
 // Read-only projection. Never persist synthetic session IDs or replace raw telemetry.
 export function reportingData(db: DatabaseState) {
   const days = new Map<string, Day>();
   function day({ employeeId, date }: Pick<Day, 'employeeId' | 'date'>): Day {
     const key = JSON.stringify([employeeId, date]);
-    if (!days.has(key)) days.set(key, { employeeId, date, sessions: new Map(), apps: [] });
+    if (!days.has(key)) days.set(key, { employeeId, date, sessions: new Map(), productive: 0, unproductive: 0, observed: 0 });
     return days.get(key)!;
   }
   for (const ws of db.workSessions) {
@@ -46,13 +46,33 @@ export function reportingData(db: DatabaseState) {
     const d = day(att);
     if (!d.att || att.updatedAt > d.att.updatedAt) d.att = att;
   }
-  for (const usage of db.applicationUsages) day(usage).apps.push(usage);
+  const clean = (s: string) => (s || '').trim().toLowerCase();
+  // Preserve first-match priority across both fields, including duplicate rules.
+  const byExe = new Map<string, number>();
+  const byName = new Map<string, number>();
+  db.applicationCategories.forEach((rule, index) => {
+    const exe = clean(rule.executableName), name = clean(rule.applicationName);
+    if (exe && !byExe.has(exe)) byExe.set(exe, index);
+    if (name && !byName.has(name)) byName.set(name, index);
+  });
+  for (const app of db.applicationUsages) {
+    const d = days.get(JSON.stringify([app.employeeId, app.date]));
+    if (!d) continue;
+    const duration = seconds(app.durationSeconds);
+    d.observed += duration;
+    const exe = clean(app.executableName), name = clean(app.applicationName);
+    if (isTrackerApp(exe, name)) continue;
+    const index = Math.min(byExe.get(exe) ?? Infinity, byName.get(name) ?? Infinity);
+    if (index === Infinity) continue;
+    const rule = db.applicationCategories[index];
+    if (rule.productivity === 'Productive') d.productive += duration;
+    if (rule.productivity === 'Nonproductive') d.unproductive += duration;
+  }
 
   const workSessions: WorkSession[] = [];
   const attendanceRecords: AttendanceRecord[] = [];
   const timesheets: Timesheet[] = [];
-  const clean = (s: string) => (s || '').trim().toLowerCase();
-  for (const { employeeId, date, ts, att, sessions, apps } of days.values()) {
+  for (const { employeeId, date, ts, att, sessions, productive, unproductive, observed } of days.values()) {
     const rows = [...sessions.values()].sort((a,b) => (a.systemLoginAt || '').localeCompare(b.systemLoginAt || ''));
     if (!rows.length && !ts && !att) continue;
     const sum = (field: keyof Counters | 'offlineSeconds' | 'keyboardEventsCount' | 'mouseEventsCount') =>
@@ -60,17 +80,6 @@ export function reportingData(db: DatabaseState) {
     const totals = timeTotals(ts?.calculationStatus === 'Corrected' ? ts : rows.length ? {
       activeSeconds: sum('activeSeconds'), idleSeconds: sum('idleSeconds'), breakSeconds: sum('breakSeconds')
     } : (ts ?? att)!);
-    let productive = 0, unproductive = 0, observed = 0;
-    for (const app of apps) {
-      const exe = clean(app.executableName), name = clean(app.applicationName);
-      const duration = seconds(app.durationSeconds);
-      observed += duration;
-      if (isTrackerApp(exe, name)) continue;
-      const rule = db.applicationCategories.find(c => (exe && clean(c.executableName) === exe)
-        || (name && clean(c.applicationName) === name));
-      if (rule?.productivity === 'Productive') productive += duration;
-      if (rule?.productivity === 'Nonproductive') unproductive += duration;
-    }
     const scale = observed ? Math.min(1, totals.activeSeconds / observed) : 0;
     const productiveSeconds = Math.round(productive * scale);
     const nonproductiveSeconds = Math.min(totals.activeSeconds - productiveSeconds, Math.round(unproductive * scale));

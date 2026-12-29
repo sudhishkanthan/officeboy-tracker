@@ -46,17 +46,17 @@ import type {
   AttendanceStatus,
   TimesheetCalculationStatus,
 } from './types';
-import { DashboardView } from './components/DashboardView';
-import { MyTeamView } from './components/MyTeamView';
-import { ScreenMonitoringView } from './components/ScreenMonitoringView';
-import { ProductivityAnalysisView } from './components/ProductivityAnalysisView';
-import { TimesheetsView } from './components/TimesheetsView';
-import { TimelineView } from './components/TimelineView';
-import { AppUsageView } from './components/AppUsageView';
-import { AttendanceView } from './components/AttendanceView';
-import { ReportsAnalyticsView } from './components/ReportsAnalyticsView';
-import { EmployeeManagementView } from './components/EmployeeManagementView';
-import { SettingsView } from './components/SettingsView';
+const DashboardView = React.lazy(() => import('./components/DashboardView').then(m => ({ default: m.DashboardView })));
+const MyTeamView = React.lazy(() => import('./components/MyTeamView').then(m => ({ default: m.MyTeamView })));
+const ScreenMonitoringView = React.lazy(() => import('./components/ScreenMonitoringView').then(m => ({ default: m.ScreenMonitoringView })));
+const ProductivityAnalysisView = React.lazy(() => import('./components/ProductivityAnalysisView').then(m => ({ default: m.ProductivityAnalysisView })));
+const TimesheetsView = React.lazy(() => import('./components/TimesheetsView').then(m => ({ default: m.TimesheetsView })));
+const TimelineView = React.lazy(() => import('./components/TimelineView').then(m => ({ default: m.TimelineView })));
+const AppUsageView = React.lazy(() => import('./components/AppUsageView').then(m => ({ default: m.AppUsageView })));
+const AttendanceView = React.lazy(() => import('./components/AttendanceView').then(m => ({ default: m.AttendanceView })));
+const ReportsAnalyticsView = React.lazy(() => import('./components/ReportsAnalyticsView').then(m => ({ default: m.ReportsAnalyticsView })));
+const EmployeeManagementView = React.lazy(() => import('./components/EmployeeManagementView').then(m => ({ default: m.EmployeeManagementView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 import { EmployeeTrackerWidget, type EmployeeSessionData } from './components/EmployeeTrackerWidget';
 import { UnifiedLoginView } from './components/UnifiedLoginView';
 import { HeaderCalendarModal } from './components/HeaderCalendarModal';
@@ -153,7 +153,15 @@ export default function App() {
   });
   const [db, setDb] = useState<DatabaseState | null>(null);
   const [cloudHistory, setCloudHistory] = useState<CloudSessionPayload[]>([]);
-  const reportDb = React.useMemo(() => db && reportingData(withCloudHistory(db, cloudHistory)), [db, cloudHistory]);
+  const reportDay = db && businessDate(Date.now(), db.organization);
+  // Only retain derived tables. A new screen frame must still reach the live views.
+  const reportTables = React.useMemo(() => {
+    if (!db) return null;
+    const { workSessions, timesheets, attendanceRecords } = reportingData(withCloudHistory(db, cloudHistory));
+    return { workSessions, timesheets, attendanceRecords };
+  }, [db?.organization, db?.employees, db?.workSessions, db?.timesheets, db?.attendanceRecords,
+    db?.applicationUsages, db?.applicationCategories, cloudHistory, reportDay]);
+  const reportDb = React.useMemo(() => db && { ...db, ...reportTables }, [db, reportTables]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
@@ -1646,6 +1654,7 @@ export default function App() {
 
         {/* Active View Content */}
         <main className="flex-1 p-6 overflow-y-auto">
+          <React.Suspense fallback={<div role="status" className="p-6 text-sm text-slate-500">Loading…</div>}>
           {db && activeNav === 'dashboard' && (
             <DashboardView
               db={reportDb!}
@@ -1742,6 +1751,7 @@ export default function App() {
               onRestoreBackup={handleRestoreBackup}
             />
           )}
+          </React.Suspense>
         </main>
 
         {/* Top Header Interactive Connection Hub Modal (LAN Connect, Company Code & Host IP) */}

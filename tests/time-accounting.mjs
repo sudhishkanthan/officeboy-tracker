@@ -43,3 +43,21 @@ assert.equal(fallback.timesheets[0].totalTrackedSeconds,700);
 assert.equal(fallback.workSessions[0].productiveSeconds,0);
 assert.equal(timeTotals({activeSeconds:NaN,idleSeconds:-10,breakSeconds:100}).totalTrackedSeconds,0);
 console.log('Daily totals, corrections and productivity passed.');
+
+const mixed = {
+  ...db, workSessions:[ws],
+  applicationCategories:[
+    {applicationName:' Editor ', productivity:'Nonproductive'},
+    {executableName:'edit.exe', productivity:'Productive'},
+    {applicationName:'editor', productivity:'Productive'}
+  ],
+  applicationUsages:[
+    {...day, executableName:'EDIT.EXE',applicationName:'editor',durationSeconds:90},
+    {...day, executableName:'edit.exe',applicationName:'Other',durationSeconds:30},
+    {...day, employeeId:'unknown',executableName:'edit.exe',durationSeconds:60}
+  ]
+};
+const projected = reportingData(mixed);
+assert.equal(projected.workSessions.length,1);
+assert.equal(projected.workSessions[0].productiveSeconds,30);
+assert.equal(projected.workSessions[0].nonproductiveSeconds,90);

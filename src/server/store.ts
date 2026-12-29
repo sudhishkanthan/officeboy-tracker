@@ -148,7 +148,10 @@ let expected: string | undefined;
 let lastCheckpoint = 0;
 
 export function parseStore(raw: string, file: string): PersistentStorePayload {
-  const item = JSON.parse(raw) as PersistentStorePayload;
+  return validateStore(JSON.parse(raw), file);
+}
+
+function validateStore(item: PersistentStorePayload, file: string): PersistentStorePayload {
   if (!item?.db?.organization || typeof item.db.organization !== 'object' ||
       Array.isArray(item.db.organization) || !item.db.organization.id ||
       !Array.isArray(item.credentials) || !Array.isArray(item.db.employees) ||
@@ -307,11 +310,11 @@ export function checkpointDatabase() {
 // One ordered writer. Do not acknowledge a pending timer as a successful save.
 export function saveDatabaseToDiskSync(payload: PersistentStorePayload): void {
   protectEmployees(payload);
-  const raw = JSON.stringify(cleanPayloadForDisk(payload));
+  const clean = validateStore(cleanPayloadForDisk(payload), DB_PATH);
+  const raw = JSON.stringify(clean);
   const next = digest(raw);
   currentPrimary();
   if (expected === next) return;
-  parseStore(raw, DB_PATH);
   const due = !lastCheckpoint || Date.now() - lastCheckpoint >= 15 * 60_000;
   const firstSnapshot = due && !snapshots(DB_PATH).length;
   if (due) checkpointDatabase();

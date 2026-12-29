@@ -210,6 +210,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const currentSlide = telemetrySlides[hubIndex % telemetrySlides.length];
 
+  const todaySessions = useMemo(() => {
+    const index = new Map<string, (typeof db.workSessions)[number]>();
+    for (const row of db.workSessions) {
+      if (row.date === todayStr && !index.has(row.employeeId)) index.set(row.employeeId, row);
+    }
+    return index;
+  }, [db.workSessions, todayStr]);
+
+  const latestApps = useMemo(() => {
+    const index = new Map<string, (typeof db.applicationUsages)[number]>();
+    for (const row of db.applicationUsages) {
+      if (row.date !== todayStr) continue;
+      const last = index.get(row.employeeId);
+      if (!last || Date.parse(row.lastUsedAt) > Date.parse(last.lastUsedAt)) index.set(row.employeeId, row);
+    }
+    return index;
+  }, [db.applicationUsages, todayStr]);
+
   // Live Employee Activity Table rows
   const liveTableRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -222,12 +240,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           : true
       )
       .map((emp) => {
-        const todaySession = db.workSessions.find(
-          (w) => w.employeeId === emp.id && w.date === todayStr
-        );
-        const latestApp = db.applicationUsages
-          .filter((u) => u.employeeId === emp.id && u.date === todayStr)
-          .sort((a, b) => new Date(b.lastUsedAt).getTime() - new Date(a.lastUsedAt).getTime())[0];
+        const todaySession = todaySessions.get(emp.id);
+        const latestApp = latestApps.get(emp.id);
 
         const activeSec = todaySession ? todaySession.activeSeconds : 0;
         const idleSec = todaySession ? todaySession.idleSeconds : 0;
@@ -254,7 +268,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           totalSec,
         };
       });
-  }, [db.employees, db.devices, db.workSessions, db.applicationUsages, todayStr, searchQuery]);
+  }, [db.employees, db.devices, todaySessions, latestApps, searchQuery]);
 
   const handleExportDashboardCsv = () => {
     exportSafeCsv(

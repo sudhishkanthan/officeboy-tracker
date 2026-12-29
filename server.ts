@@ -1,4 +1,4 @@
-import { employeeAllowed, employeeLogin, protectEmployees, shiftToken, validShiftToken, validEmployeeChange } from './src/server/employee-auth.ts';
+import { employeeAllowed, employeeLogin, shiftToken, validShiftToken, validEmployeeChange } from './src/server/employee-auth.ts';
 import { listBackups, manualBackup, prepareRestore, saveArchive } from './src/server/backups.ts';
 import { reconcileInput } from './src/utils/lan-recovery.ts';
 import { timeTotals } from './src/utils/time-accounting.ts';
@@ -270,7 +270,6 @@ async function startServer() {
 
   let lastTelemetryStateBroadcast = 0;
   function persist() {
-    protectEmployees(store);
     saveDatabaseToDisk(store);
   }
 
