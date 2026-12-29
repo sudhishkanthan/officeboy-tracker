@@ -69,13 +69,13 @@ export function finishDay(db: DatabaseState, employee: Employee, now: string, st
     ws.systemLogoutAt = now;
     ws.status = 'Completed';
   }
-  if (att && !att.correctedByAdminId) {
+  if (att) {
     att.lastLogoutAt = now;
     att.updatedAt = now;
   }
-  if (ts && ts.calculationStatus !== 'Corrected') {
+  if (ts) {
     ts.systemLogoutAt = now;
-    ts.calculationStatus = 'Finalized';
+    if (ts.calculationStatus !== 'Corrected') ts.calculationStatus = 'Finalized';
     ts.updatedAt = now;
   }
   if (!db.workSessions.some(w => w.employeeId === employee.id && w.date !== date && w.systemLoginAt > now)) {

@@ -109,3 +109,20 @@ export function reportingData(db: DatabaseState) {
   }
   return { ...db, workSessions, timesheets, attendanceRecords };
 }
+
+// Missing punches remain unmarked until attendance is recorded.
+export function dailyPresence(db: DatabaseState, date: string) {
+  const roster = new Set(db.employees.filter(e => e.employmentStatus === 'Active').map(e => e.id));
+  const latest = new Map<string, AttendanceRecord>();
+  for (const row of db.attendanceRecords) {
+    if (row.date !== date || !roster.has(row.employeeId)) continue;
+    const old = latest.get(row.employeeId);
+    if (!old || row.updatedAt > old.updatedAt) latest.set(row.employeeId, row);
+  }
+  let present = 0, absent = 0;
+  for (const row of latest.values()) {
+    if (row.status === 'Absent') absent++;
+    if (['Present', 'Late Arrival', 'Early Departure', 'Half Day'].includes(row.status)) present++;
+  }
+  return { present, absent, unmarked: roster.size - latest.size };
+}

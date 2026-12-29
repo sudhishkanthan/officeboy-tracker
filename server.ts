@@ -3521,6 +3521,9 @@ async function startServer() {
     res.json(store.db);
   });
 
+  const attendanceStatuses: AttendanceStatus[] = [
+    'Present', 'Absent', 'Late Arrival', 'Early Departure', 'Half Day', 'Leave', 'Holiday', 'Weekly Off'
+  ];
   app.post('/api/timesheets/:id/correct', requireAdminAuth, requireHR, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const ts = store.db.timesheets.find((t) => t.id === req.params.id);
@@ -3544,7 +3547,7 @@ async function startServer() {
       correctionReason?: string;
     };
 
-    if (!correctionReason || !correctionReason.trim()) {
+    if (typeof correctionReason !== "string" || !correctionReason.trim()) {
       res.status(400).json({ error: 'A mandatory audit reason is required to modify a timesheet.' });
       return;
     }
@@ -3558,14 +3561,24 @@ async function startServer() {
       res.status(400).json({ error: 'Each duration must be between 0 and 86400 whole seconds.' });
       return;
     }
+    if ((attendanceStatus !== undefined && !attendanceStatuses.includes(attendanceStatus)) ||
+        (calculationStatus !== undefined && calculationStatus !== 'Corrected') ||
+        counters.activeSeconds + counters.idleSeconds + counters.breakSeconds > 86400) {
+      res.status(400).json({ error: 'Use a valid attendance status, Corrected calculation status and at most 24 hours combined.' });
+      return;
+    }
     Object.assign(ts, timeTotals(counters));
     const linkedAttendance = store.db.attendanceRecords.find(a => a.employeeId === ts.employeeId && a.date === ts.date);
     if (linkedAttendance) Object.assign(linkedAttendance, timeTotals(ts));
-    if (attendanceStatus) ts.attendanceStatus = attendanceStatus;
-    ts.calculationStatus = calculationStatus || 'Corrected';
+    if (attendanceStatus) {
+      ts.attendanceStatus = attendanceStatus;
+      if (linkedAttendance) linkedAttendance.status = attendanceStatus;
+    }
+    ts.calculationStatus = 'Corrected';
     ts.correctedByAdminId = admin.id;
     ts.correctionReason = correctionReason.trim();
     ts.updatedAt = new Date().toISOString();
+    if (linkedAttendance) linkedAttendance.updatedAt = ts.updatedAt;
 
     const emp = store.db.employees.find((e) => e.id === ts.employeeId);
     appendAuditLog(
@@ -3577,6 +3590,7 @@ async function startServer() {
       req.ip
     );
     persist();
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     res.json(store.db);
   });
 
@@ -3594,14 +3608,24 @@ async function startServer() {
       correctionNote?: string;
     };
 
-    if (!correctionNote || !correctionNote.trim()) {
+    if (typeof correctionNote !== "string" || !correctionNote.trim()) {
       res.status(400).json({ error: 'A mandatory audit note is required to correct attendance.' });
       return;
     }
 
-    if (status) att.status = status;
-    if (typeof lateMinutes === 'number') att.lateMinutes = Math.max(0, lateMinutes);
-    if (typeof earlyLeaveMinutes === 'number') att.earlyLeaveMinutes = Math.max(0, earlyLeaveMinutes);
+    if ((status !== undefined && !attendanceStatuses.includes(status)) ||
+        [lateMinutes, earlyLeaveMinutes].some(n => n !== undefined &&
+          (!Number.isSafeInteger(n) || n < 0 || n > 1440))) {
+      res.status(400).json({ error: 'Use a valid attendance status and whole minutes from 0 to 1440.' });
+      return;
+    }
+    if (status) {
+      att.status = status;
+      const linked = store.db.timesheets.find(t => t.employeeId === att.employeeId && t.date === att.date);
+      if (linked) linked.attendanceStatus = status;
+    }
+    if (lateMinutes !== undefined) att.lateMinutes = lateMinutes;
+    if (earlyLeaveMinutes !== undefined) att.earlyLeaveMinutes = earlyLeaveMinutes;
     att.correctedByAdminId = admin.id;
     att.correctionNote = correctionNote.trim();
     att.updatedAt = new Date().toISOString();
@@ -3616,6 +3640,7 @@ async function startServer() {
       req.ip
     );
     persist();
+    io.to('administrators').emit('state:refreshed', dashboardState(store.db));
     res.json(store.db);
   });
 

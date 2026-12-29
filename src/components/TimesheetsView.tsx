@@ -326,10 +326,21 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
       setErrorMsg('Please provide an administrative reason for the audit log.');
       return;
     }
+    // A status-only edit must preserve the seconds hidden by rounded minute fields.
+    const duration = (minutes: number, original: number) =>
+      minutes === Math.round(original / 60) ? original : minutes * 60;
+    const counters = {
+      activeSeconds: duration(activeMins, editingTs.activeSeconds),
+      idleSeconds: duration(idleMins, editingTs.idleSeconds),
+      breakSeconds: duration(breakMins, editingTs.breakSeconds),
+    };
+    if (Object.values(counters).some(n => !Number.isSafeInteger(n) || n < 0) ||
+        counters.activeSeconds + counters.idleSeconds + counters.breakSeconds > 86400) {
+      setErrorMsg('Enter non-negative durations totalling at most 24 hours.');
+      return;
+    }
     await onCorrectTimesheet(editingTs.id, {
-      activeSeconds: Math.max(0, Number(activeMins) || 0) * 60,
-      idleSeconds: Math.max(0, Number(idleMins) || 0) * 60,
-      breakSeconds: Math.max(0, Number(breakMins) || 0) * 60,
+      ...counters,
       attendanceStatus: attStatus,
       calculationStatus: calcStatus,
       correctionReason: reason.trim(),

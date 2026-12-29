@@ -1,4 +1,4 @@
-import { productivityPercent } from '../utils/time-accounting';
+import { dailyPresence, productivityPercent } from '../utils/time-accounting';
 import { businessDate, shiftDate, localParts } from '../utils/business-time';
 import React, { useState, useMemo } from 'react';
 import {
@@ -94,15 +94,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   // Core Employee Monitoring KPIs
   const totalEmployeesCount = activeEmployees.length;
-  const todayAttendance = db.attendanceRecords.filter((a) => a.date === todayStr);
-  const presentTodayCount = todayAttendance.filter(
-    (a) =>
-      a.status === 'Present' ||
-      a.status === 'Late Arrival' ||
-      a.status === 'Early Departure' ||
-      a.status === 'Half Day'
-  ).length;
-  const absentTodayCount = Math.max(0, totalEmployeesCount - presentTodayCount);
+  const { present: presentTodayCount, absent: absentTodayCount, unmarked } = dailyPresence(db, todayStr);
 
   const currentlyActiveCount = activeEmployees.filter((e) => e.currentStatus === 'Active').length;
   const currentlyIdleCount = activeEmployees.filter((e) => e.currentStatus === 'Idle').length;
@@ -174,7 +166,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         title: `PRODUCTIVE TIME: ${formatDuration(totalProductiveSeconds).toUpperCase()} (${averageProductivityPct}% AVG SCORE)`,
         summary: `Active time: ${formatDuration(totalActiveSeconds)} · Idle time: ${formatDuration(
           totalIdleSeconds
-        )} · Absent today: ${absentTodayCount} staff · Idle threshold: ${Math.round(
+        )} · Absent: ${absentTodayCount} · Unmarked: ${unmarked} · Idle threshold: ${Math.round(
           db.organization.idleThresholdSeconds / 60
         )} mins.`,
       },
@@ -198,6 +190,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       totalActiveSeconds,
       totalIdleSeconds,
       absentTodayCount,
+      unmarked,
       db.organization,
       onlineDevicesCount,
       db.devices.length,
