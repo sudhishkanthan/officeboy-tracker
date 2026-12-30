@@ -1372,7 +1372,7 @@ let recordedStart;
 function recordShutdown() {
   if (!currentTrayData.sessionStartedAt || recordedStart === currentTrayData.sessionStartedAt) return;
   try {
-    pendingEnds.record(currentTrayData);
+    pendingEnds.record(currentTrayData, new Date().toISOString(), true);
     recordedStart = currentTrayData.sessionStartedAt;
   } catch (error) {
     console.error('[Attendance] Could not record shutdown', error);

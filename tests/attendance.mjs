@@ -107,9 +107,9 @@ assert.equal(db.workSessions[0].status,'Completed');
 assert.equal(db.activityEvents.filter(e=>e.eventType==='SESSION_ENDED').length,1);
 time += 1000;
 assert.throws(login,/409/);
-function approve(role='SUPER_ADMIN') {
+function approve(role='SUPER_ADMIN', id=db.attendanceRecords[0].id) {
   routes.get('/api/attendance/:id/resume')(
-    {params:{id:db.attendanceRecords[0].id},adminUser:{id:'owner',role}},
+    {params:{id},adminUser:{id:'owner',role}},
     {status(code){ throw new Error('HTTP '+code); },json(){}}
   );
 }
@@ -221,3 +221,34 @@ time+=120000;
 assert.throws(remote,/409/);
 assert.throws(login,/409/);
 console.log('Attendance, reconnect and LAN/cloud handoff checks passed.');
+
+// Offline closure must not race a new heartbeat or grant an automatic return.
+time=Date.parse('2026-01-05T10:00:00Z');
+const startOffline=login();
+time+=5000;
+pulse(5,startOffline);
+const pending=db.workSessions.find(w=>w.connectionStartedAt===startOffline);
+const record=db.attendanceRecords.find(a=>a.date===pending.date);
+const offlineSheet=db.timesheets.find(t=>t.date===pending.date);
+function closeOffline(role='SUPER_ADMIN',last=pending.lastLanReceivedAt) {
+  routes.get('/api/attendance/:id/close-offline')(
+    {params:{id:record.id},adminUser:{id:'owner',role},body:{last,start:startOffline}},
+    {status(code){throw new Error('HTTP '+code)},json(){}}
+  );
+}
+assert.throws(closeOffline,/409/);
+time+=125000;
+sweep();
+assert(!record.lastLogoutAt);
+assert.throws(()=>closeOffline('AUDITOR'),/403/);
+assert.throws(()=>closeOffline('SUPER_ADMIN',startOffline),/409/);
+closeOffline();
+assert.equal(record.lastLogoutAt,pending.lastLanReceivedAt);
+assert.equal(offlineSheet.calculationStatus,'Finalized');
+assert.equal(offlineSheet.systemLogoutAt,record.lastLogoutAt);
+assert.equal(pending.closeReason,'admin-offline');
+assert.throws(closeOffline,/409/);
+assert.throws(login,/409/);
+approve('SUPER_ADMIN',record.id);
+login();
+assert.equal(offlineSheet.calculationStatus,'In Progress');

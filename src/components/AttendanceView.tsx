@@ -23,6 +23,7 @@ import {
 } from '../utils/formatters';
 
 interface AttendanceViewProps {
+  onCloseOffline?: (id:string,start:string,last:string) => Promise<void>;
   onResumeShift?: (id: string) => Promise<void>;
   db: DatabaseState;
   onCorrectAttendance: (
@@ -76,6 +77,7 @@ function getMonthLabel(dateStr: string): string {
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   db,
   onCorrectAttendance,
+  onCloseOffline,
   onResumeShift,
   onViewReportCard,
 }) => {
@@ -575,6 +577,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 ) : (
                   dailyFilteredRecords.map((rec) => {
                     const emp = db.employees.find((e) => e.id === rec.employeeId);
+                    const pending = emp?.currentStatus === 'Offline' && !rec.lastLogoutAt &&
+                      !rec.correctedByAdminId && !rec.id.startsWith('derived:') &&
+                      !db.timesheets.some(t=>t.employeeId===rec.employeeId && t.date===rec.date && t.calculationStatus==='Corrected')
+                      ? db.workSessions.find(w=>w.date===rec.date && w.employeeId===rec.employeeId && !w.systemLogoutAt)
+                      : undefined;
+                    const last = pending?.lastLanReceivedAt;
+                    const start = pending?.connectionStartedAt;
                     const closed = db.workSessions.find(w => w.date === rec.date && w.employeeId === rec.employeeId && w.systemLogoutAt);
                     return (
                       <tr key={rec.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -620,6 +629,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {onCloseOffline && start && last && (!emp?.lastSyncAt || emp.lastSyncAt <= last) && (
+                              <button type="button" disabled={!!resuming}
+                                className="px-2 py-1 rounded bg-amber-100 text-amber-900 text-xs font-bold disabled:opacity-60"
+                                onClick={async () => {
+                                  if (!window.confirm('Close ' + emp?.name + '’s shift at last server contact (' +
+                                    new Date(last).toLocaleString(undefined,{timeZone:db.organization.timezone}) +
+                                    ')? Shutdown was not confirmed. Only proceed if work has ended. A same-day return requires approval.')) return;
+                                  setResuming(rec.id);
+                                  try {
+                                    await onCloseOffline(rec.id,start,last);
+                                    setNotice('Shift closed at last server contact. Recorded work totals were preserved.');
+                                  } catch (err) {
+                                    setNotice(err instanceof Error ? err.message : 'Could not close offline shift.');
+                                  } finally { setResuming(''); }
+                                }}>Close offline shift</button>
+                            )}
                             {onResumeShift && !rec.id.startsWith('derived:') && closed && rec.lastLogoutAt && !rec.correctedByAdminId && rec.date === todayStr && (
                               <button type="button" disabled={!!resuming || !!closed.resumeApprovedAt}
                                 title="Approve one return. Tracking restarts at the next employee sign-in."

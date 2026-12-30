@@ -4,6 +4,35 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const { Worker, workerData, isMainThread } = require('node:worker_threads');
+
+// Windows can terminate the main event loop as soon as session-end returns.
+// A separate thread can finish a short HTTP exchange while the callback waits.
+if (!isMainThread && workerData?.officeShutdown) {
+  const { origin, event, signal } = workerData;
+  const state = new Int32Array(signal);
+  const done = (code) => {
+    Atomics.store(state, 0, code);
+    Atomics.notify(state, 0);
+  };
+  fetch(origin + '/api/employee/lan-disconnect', {
+    method:'POST', headers:{'Content-Type':'application/json'}, redirect:'error',
+    body:JSON.stringify(event), signal:AbortSignal.timeout(1150)
+  }).then(r=>r.ok ? r.json() : null)
+    .then(r=>done(r?.confirmed || r?.superseded ? 1 : -1)).catch(()=>done(-1));
+}
+
+function deliverBeforeExit(origin,event) {
+  const signal = new SharedArrayBuffer(4);
+  const state = new Int32Array(signal);
+  const file = __filename.replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+  const worker = new Worker(file, {workerData:{officeShutdown:true,origin,event,signal}});
+  worker.on('error',err=>console.warn('[Attendance] Shutdown delivery pending:',err.message));
+  worker.unref();
+  Atomics.wait(state,0,0,1600);
+  return Atomics.load(state,0) === 1;
+}
+
 function shutdownQueue(directory, post) {
   const sending = new Set();
   async function send(file) {
@@ -20,7 +49,7 @@ function shutdownQueue(directory, post) {
     }
   }
   return {
-    record(data, endedAt = new Date().toISOString()) {
+    record(data, endedAt = new Date().toISOString(), exiting = false) {
       if (!data.employeeId || !data.sessionStartedAt || !data.serverUrl) return;
       const url = new URL(data.serverUrl);
       if (!['https:', 'http:'].includes(url.protocol) || url.hostname === 'firebase.google.com') return;
@@ -33,6 +62,12 @@ function shutdownQueue(directory, post) {
       const file = path.join(directory, crypto.randomUUID() + '.json');
       fs.writeFileSync(file + '.tmp', JSON.stringify({origin:url.origin, event}), {mode:0o600, flag:'wx', flush:true});
       fs.renameSync(file + '.tmp', file);
+      if (exiting) {
+        // Leave unconfirmed events on disk for the existing startup replay.
+        if (!deliverBeforeExit(url.origin,event)) return false;
+        fs.unlinkSync(file);
+        return true;
+      }
       return send(file);
     },
     async retry() {

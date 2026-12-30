@@ -1,7 +1,7 @@
 {
   "name": "officeboy-tracker",
   "private": true,
-  "version": "1.1.0-rc.2",
+  "version": "1.1.0-rc.3",
   "description": "Enterprise Employee & Work Session Telemetry System",
   "author": "Nexus Path Studios",
   "type": "module",

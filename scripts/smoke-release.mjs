@@ -1,3 +1,4 @@
+import queue from '../electron/shift-end.cjs';
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -58,7 +59,26 @@ try {
   assert.equal(status.state,'Active');
   assert.equal(status.tier,'YEARLY');
   assert.equal((await request('license/activate',{key:issue('approve',workspace,'LIFETIME')},login.token)).status,200);
+  const employee = {name:'Shutdown Test',username:'staff',email:'staff@example.invalid',password:randomUUID()};
+  assert((await request('employees',employee,login.token)).ok);
+  const connect = () => request('employee/lan-connect',{companyCode:setup.companyCode,
+    username:employee.username,password:employee.password});
+  const shift = await (await connect()).json();
+  assert(shift.shutdownToken);
+  const instant = new Date().toISOString();
+  const pending = queue.shutdownQueue(join(temp,'events'),async()=>({confirmed:false}));
+  const event = {employeeId:shift.employee.id,serverUrl:base,sessionStartedAt:shift.sessionStartedAt,
+    shutdownToken:shift.shutdownToken};
+  assert.equal(pending.record(event,instant,true),true);
+  const snapshot = (await (await request('bootstrap',undefined,login.token)).json()).db;
+  assert.equal(snapshot.timesheets[0].calculationStatus,'Finalized');
+  assert.equal(snapshot.attendanceRecords[0].lastLogoutAt,instant);
+  assert.equal(snapshot.workSessions[0].closeReason,'shutdown');
+  assert.equal((await connect()).status,409);
+  assert((await request('attendance/'+snapshot.attendanceRecords[0].id+'/resume',{},login.token)).ok);
+  assert((await connect()).ok);
   await stop();
+  console.log('Shutdown delivery, timesheet finalization and owner resume passed.');
   console.log('Production assets, setup, restart, login and activation passed.');
 } finally {
   if (child && child.exitCode === null && child.signalCode === null) {

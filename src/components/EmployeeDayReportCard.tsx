@@ -291,7 +291,7 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
       ctx.fillText('SHIFT OUT', cardX + qW + 48, qY + 36);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '900 32px monospace';
-      ctx.fillText(punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? 'In Progress' : '--:--'), cardX + qW + 48, qY + 76);
+      ctx.fillText(punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? (employee.currentStatus === 'Offline' ? 'Pending sync' : 'In Progress') : '--:--'), cardX + qW + 48, qY + 76);
       ctx.restore();
 
       // 4. Elevated Footer (leaves ~170px clear space at the bottom, matching original template)
@@ -527,7 +527,7 @@ export const EmployeeDayReportCard: React.FC<EmployeeDayReportCardProps> = ({
                   <div className="bg-white/10 backdrop-blur-xs border border-white/20 rounded-xl px-2.5 py-1.5 text-white">
                     <div className="text-[9px] uppercase tracking-wider text-cyan-100 font-bold">Shift Out</div>
                     <div className="text-xs sm:text-sm font-extrabold font-mono text-white mt-0.5">
-                      {punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? 'In Progress' : '--:--')}
+                      {punchOut ? formatTimeShort(punchOut, db?.organization.timezone) : (activeSec > 0 ? (employee.currentStatus === 'Offline' ? 'Pending sync' : 'In Progress') : '--:--')}
                     </div>
                   </div>
                 </div>

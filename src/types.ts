@@ -193,7 +193,7 @@ export interface WorkSession {
   nonproductiveSeconds?: number;
   resumeApprovedBy?: string;
   resumeApprovedAt?: string;
-  closeReason?: 'shutdown' | 'end-shift';
+  closeReason?: 'shutdown' | 'end-shift' | 'admin-offline';
   connectionStartedAt?: string;
   lastClientPingAt?: string;
   lastLanReceivedAt?: string;

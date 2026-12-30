@@ -1697,6 +1697,11 @@ export default function App() {
           {db && activeNav === 'attendance' && (
             <AttendanceView
               db={reportDb!}
+              onCloseOffline={currentAdmin?.role === 'SUPER_ADMIN' ? async (id,start,last) => {
+                const updated = await apiFetch('/api/attendance/' + encodeURIComponent(id) + '/close-offline',
+                  {method:'POST',body:JSON.stringify({start,last})});
+                setDb(updated);
+              } : undefined}
               onResumeShift={currentAdmin?.role === 'SUPER_ADMIN' ? async id => {
                 const updated = await apiFetch('/api/attendance/' + encodeURIComponent(id) + '/resume', {method:'POST'});
                 setDb(updated);

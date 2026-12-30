@@ -27,6 +27,11 @@ try {
   const instant = '2027-01-01T00:05:01.000Z';
   const data = {serverUrl:'http://localhost:3000',employeeId:'fixture',shiftToken:'live-only',shutdownToken:'end-only',sessionStartedAt:'2026-12-31T15:30:00Z',activeSeconds:1200,lanInput:{clicks:12,keys:40}};
   const offline = queue.shutdownQueue(dir,async () => ({confirmed:false}));
+  // A failed bounded send must retain its durable event for the next launch.
+  assert.equal(offline.record({...data,serverUrl:'http://127.0.0.1:1'},instant,true),false);
+  assert.equal(readdirSync(dir).length,1);
+  await queue.shutdownQueue(dir,async()=>({superseded:true})).retry();
+  assert.equal(readdirSync(dir).length,0);
   await offline.record(data,instant);
   assert.equal(readdirSync(dir).length,1);
   const calls = [];

@@ -793,7 +793,7 @@ export const TimesheetsView: React.FC<TimesheetsViewProps> = ({
                         </td>
                         <td className="py-3 px-3">
                           <span className="text-[11px] font-mono text-slate-500">
-                            {ts.calculationStatus}
+                            {ts.calculationStatus === 'In Progress' && emp?.currentStatus === 'Offline' ? 'Pending sync' : ts.calculationStatus}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right">

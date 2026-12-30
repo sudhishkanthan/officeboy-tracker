@@ -1019,6 +1019,34 @@ async function startServer() {
     return { timezone, workStartTime, workEndTime };
   }
 
+  // Missing heartbeats are not proof of shutdown. Only an owner can confirm
+  // an unresolved offline shift, using a timestamp already stored by the host.
+  app.post('/api/attendance/:id/close-offline', requireAdminAuth, requireOwner, (req,res) => {
+    const admin = (req as Request & {adminUser:AdminUser}).adminUser;
+    const db = store.db;
+    const att = db.attendanceRecords.find(a=>a.id===req.params.id);
+    const emp = att && db.employees.find(e=>e.id===att.employeeId);
+    const ws = att && db.workSessions.find(w=>w.employeeId===att.employeeId && w.date===att.date);
+    const last = ws?.lastLanReceivedAt;
+    const start = ws?.connectionStartedAt;
+    if (!att || !emp || !ws || !last || !start || emp.currentStatus !== 'Offline' ||
+        req.body?.start !== start || req.body?.last !== last || att.correctedByAdminId ||
+        !Number.isFinite(Date.parse(last)) || !Number.isFinite(Date.parse(start)) || last < start ||
+        Date.now() - Date.parse(last) <= timeoutMs || (emp.lastSyncAt && emp.lastSyncAt > last) ||
+        db.timesheets.some(t=>t.employeeId===emp.id && t.date===att.date && t.calculationStatus==='Corrected') ||
+        !finishDay(db,emp,last,start,att.date)) {
+      res.status(409).json({error:'Shift changed, corrected or recently active. Refresh and review the record.'});
+      return;
+    }
+    ws.closeReason = 'admin-offline';
+    activeLanSessions.delete(emp.id);
+    appendAuditLog(admin,'OFFLINE_SHIFT_CLOSED','WorkSession',ws.id,
+      'Owner closed offline shift for ' + emp.name + ' at last LAN contact ' + last, req.ip);
+    persist();
+    io.to('administrators').emit('state:refreshed', dashboardState(db));
+    res.json(dashboardState(db));
+  });
+
   app.post('/api/attendance/:id/resume', requireAdminAuth, requireOwner, (req, res) => {
     const admin = (req as Request & { adminUser: AdminUser }).adminUser;
     const att = store.db.attendanceRecords.find(a => a.id === req.params.id);
