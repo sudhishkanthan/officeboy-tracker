@@ -966,6 +966,8 @@ ipcMain.handle('net:discover-company-hosts', async (_event, timeoutMs = 2500) =>
       try {
         const data = JSON.parse(msg.toString('utf8'));
         if (data && (data.type === 'OBT_HOST_BEACON' || data.type === 'OBT_HOST_RESPONSE')) {
+          // Never follow an address supplied inside a discovery packet.
+          if (!data.companyCode || !Number.isInteger(data.port) || data.port < 1 || data.port > 65535) return;
           const key = `${rinfo.address}:${data.port || 3000}`;
           if (!discovered.has(key)) {
             discovered.set(key, {
@@ -973,9 +975,9 @@ ipcMain.handle('net:discover-company-hosts', async (_event, timeoutMs = 2500) =>
               previousCompanyCodes: data.previousCompanyCodes || [],
               companyName: data.companyName,
               adminName: data.adminName,
-              lanIp: data.lanIp || rinfo.address,
+              lanIp: rinfo.address,
               port: data.port || 3000,
-              lanUrl: data.lanUrl || `http://${rinfo.address}:${data.port || 3000}`,
+              lanUrl: `http://${rinfo.address}:${data.port || 3000}`,
               hostIp: rinfo.address,
             });
           }

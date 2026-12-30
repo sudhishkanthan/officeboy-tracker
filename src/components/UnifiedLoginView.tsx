@@ -1,3 +1,4 @@
+import { officeUrl, companyMatches } from '../utils/lan-address';
 import { version as appVersion } from '../../package.json';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
@@ -196,6 +197,13 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   // Employee Sign In state
   const [empCompanyCode, setEmpCompanyCode] = useState(companyCodeInput || connectedCompany?.companyCode || '');
   const [empUsernameOrEmail, setEmpUsernameOrEmail] = useState('');
+  const [officeMode,setOfficeMode] = useState<'auto'|'manual'|'cloud'>(() =>
+    officeUrl(localStorage.getItem('obt_manual_office') || '') ? 'manual' : 'auto');
+  const [officeInput,setOfficeInput] = useState(() =>
+    officeUrl(localStorage.getItem('obt_manual_office') || '').replace('http://',''));
+  const [officeResult,setOfficeResult] = useState('');
+  const [testingOffice,setTestingOffice] = useState(false);
+
   const [usePin, setUsePin] = useState(false);
   const [empPassword, setEmpPassword] = useState('');
   const [showEmpPassword, setShowEmpPassword] = useState(false);
@@ -278,6 +286,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   // Update company code input when typing in employee form
   const handleEmpCompanyCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.toUpperCase();
+    setOfficeResult('');
     setEmpCompanyCode(val);
     setCompanyCodeInput(val);
   };
@@ -390,6 +399,39 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
   };
 
   // -------------------------------------------------------------
+  function rememberOffice(url:string, code:string) {
+    localStorage.setItem('obt_manual_office',url);
+    localStorage.setItem('obt_last_server_url',url);
+    localStorage.setItem('obt_dedicated_host_url',url);
+    localStorage.setItem('obt_company_code',code);
+    setEmployeeServerUrl(url);
+  }
+
+  async function testOffice() {
+    const url = officeUrl(officeInput);
+    const code = empCompanyCode.trim().toUpperCase();
+    setOfficeResult('');
+    setEmpLoginError(null);
+    if (!url || !code) {
+      setEmpLoginError('Enter your company code and a private office IPv4 address, optionally followed by :port.');
+      return;
+    }
+    setTestingOffice(true);
+    try {
+      const response = await fetchWithTimeout(url+'/api/company/info',{redirect:'error',cache:'no-store'});
+      if (!response.ok) throw Error();
+      const info = await response.json();
+      if (!companyMatches(info,code)) {
+        setEmpLoginError('Server reached, but the company code does not match a configured workspace. Check the admin PC address.');
+        return;
+      }
+      rememberOffice(url,code);
+      setOfficeResult('Connected and saved · ' + (info.hostName || url) + ' · ' + info.companyCode);
+    } catch {
+      setEmpLoginError('Office server unavailable. Check the admin PC address, port and network.');
+    } finally { setTestingOffice(false); }
+  }
+
   // ACTION: Employee Sign In (Company Code + Username + Password)
   // -------------------------------------------------------------
   const handleEmployeeLoginSubmit = async (e: React.FormEvent) => {
@@ -417,7 +459,16 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
       return;
     }
 
-    const candidates = getCandidateServerUrls();
+    const manual = officeMode === 'manual';
+    const url = officeUrl(officeInput);
+    if (manual && !url) {
+      setEmpLoginError('Enter the admin PC’s private IPv4 address and optional port.');
+      setEmpLoginLoading(false);
+      return;
+    }
+    const candidates = manual ? [url] : officeMode === 'cloud' ? [] : getCandidateServerUrls();
+    let mismatch = false;
+    let attempted = false;
     const realHostname = window.electronAPI?.getHostname
       ? await window.electronAPI.getHostname().catch(() => '')
       : '';
@@ -425,10 +476,14 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
 
     for (const server of candidates) {
       try {
-        const response = await fetchWithTimeout(server + '/api/company/info', {redirect:'error'}, 2000);
+        const response = await fetchWithTimeout(server + '/api/company/info', {redirect:'error',cache:'no-store'}, 3000);
         if (!response.ok) continue;
         const host = await response.json();
-        if (![host.companyCode, ...(host.previousCompanyCodes || [])].some(c => c?.toUpperCase() === code)) continue;
+        if (!companyMatches(host,code)) {
+          if (manual || host.isHostConfigured) mismatch = true;
+          continue;
+        }
+        attempted = true;
         const res = await fetchWithTimeout(`${server}/api/employee/lan-connect`, {
           redirect: 'error',
           method: 'POST',
@@ -451,6 +506,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           success = true;
 
           const resolvedCompCode = data.companyCode || code;
+          if (manual) rememberOffice(server,resolvedCompCode);
           const sessionData: EmployeeSessionData = {
             id: data.employee.id,
             name: data.employee.name,
@@ -489,15 +545,21 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
           setEmpLoginLoading(false);
           return;
         }
-      } catch (err: any) {
-        setEmpLoginError(err.message || 'Connection error.');
+      } catch {
+        // Once a login was submitted, never retry that password on another server.
+        if (attempted) break;
       }
     }
 
-    // -------------------------------------------------------------
-    // HYBRID CLOUD FALLBACK: Connect via Firebase Cloud
-    // Enables employees on DIFFERENT LAN / Wi-Fi to sign in from anywhere!
-    // -------------------------------------------------------------
+    if (officeMode !== 'cloud') {
+      setEmpLoginError(attempted ? 'The office server did not confirm sign-in. Check the connection and retry.'
+        : mismatch ? 'Office server reached, but the company code does not match. Check the admin PC address.'
+        : manual ? 'Saved office server unavailable. Check its address or choose Auto.'
+        : 'Office server not found. Choose Manual IP to test the admin PC, or Cloud for remote sign-in.');
+      setEmpLoginLoading(false);
+      return;
+    }
+
     if (!success && usePin) {
       setEmpLoginError('PIN sign-in requires a connection to your office server.');
       setEmpLoginLoading(false);
@@ -551,7 +613,7 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
     }
 
     if (!success && !empLoginError) {
-      setEmpLoginError(`Could not connect to company "${code}". Please verify your credentials and network.`);
+      setEmpLoginError(`Cloud could not connect to company "${code}". Please verify your credentials and network.`);
     }
     setEmpLoginLoading(false);
   };
@@ -1098,12 +1160,46 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
                   type="text"
                   required
                   placeholder="e.g. ACME-8942"
-                  value={empCompanyCode}
+                  disabled={testingOffice || empLoginLoading} value={empCompanyCode}
                   onChange={handleEmpCompanyCodeChange}
                   className="w-full pl-9 pr-3 py-2.5 rounded-xl text-xs border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono uppercase font-bold"
                 />
               </div>
             </div>
+
+            <fieldset disabled={testingOffice || empLoginLoading} className="space-y-2 text-xs">
+              <legend className="mb-1 font-bold text-slate-700 dark:text-slate-200">Connection</legend>
+              <div className="flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                {(['auto','manual','cloud'] as const).map(mode => (
+                  <button type="button" key={mode} aria-pressed={officeMode===mode}
+                    className={`flex-1 rounded-md py-1.5 font-bold ${officeMode===mode ? 'bg-[#15437E] text-white' : 'text-slate-600 dark:text-slate-300'}`}
+                    onClick={()=>{
+                      setOfficeMode(mode);
+                      setEmpLoginError(null);
+                      setOfficeResult('');
+                      if (mode==='auto') {
+                        localStorage.removeItem('obt_manual_office');
+                        scanForCompanyHosts();
+                      }
+                      if (mode==='cloud') {setUsePin(false);setEmpPassword('');}
+                    }}>{mode==='auto' ? 'Auto' : mode==='manual' ? 'Manual IP' : 'Cloud'}</button>
+                ))}
+              </div>
+              {officeMode==='manual' && <>
+                <div className="flex gap-2">
+                  <input aria-label="Admin server IP" placeholder="Admin IP or IP:port"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-2 dark:bg-slate-950"
+                    value={officeInput} onChange={e=>{setOfficeInput(e.target.value);setOfficeResult('');setEmpLoginError(null);}}/>
+                  <button type="button" onClick={testOffice} className="rounded-lg bg-[#FACC15] text-[#0F294A] font-bold px-3">
+                    {testingOffice ? 'Testing…' : 'Test Connection'}
+                  </button>
+                </div>
+                <p role="status" className={officeResult ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500'}>
+                  {officeResult || 'Test saves the matching server on this PC. Default port 3000.'}
+                </p>
+              </>}
+              {officeMode==='cloud' && <p>Use your verified Firebase email and password.</p>}
+            </fieldset>
 
             {/* Employee Username or Email */}
             <div>
@@ -1148,13 +1244,13 @@ export const UnifiedLoginView: React.FC<UnifiedLoginViewProps> = ({
               </div>
             </div>
 
-            <button type="button" className="text-xs text-blue-600" onClick={() => {
+            {officeMode !== 'cloud' && <button type="button" className="text-xs text-blue-600" onClick={() => {
               setUsePin(!usePin); setEmpPassword(''); setEmpLoginError(null);
-            }}>{usePin ? 'Use password' : 'Use office PIN'}</button>
+            }}>{usePin ? 'Use password' : 'Use office PIN'}</button>}
 
             <button
               type="submit"
-              disabled={empLoginLoading}
+              disabled={empLoginLoading || testingOffice}
               className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
             >
               {empLoginLoading ? (

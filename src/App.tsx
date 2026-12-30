@@ -239,7 +239,7 @@ export default function App() {
     return null;
   });
   const [employeeServerUrl, setEmployeeServerUrl] = useState<string>(() => {
-    return localStorage.getItem('obt_dedicated_host_url') || localStorage.getItem('obt_last_server_url') || 'http://127.0.0.1:3000';
+    return localStorage.getItem('obt_manual_office') || localStorage.getItem('obt_dedicated_host_url') || localStorage.getItem('obt_last_server_url') || 'http://127.0.0.1:3000';
   });
   const [discoveredHosts, setDiscoveredHosts] = useState<any[]>([]);
   const [discoveringLan, setDiscoveringLan] = useState(false);
@@ -278,7 +278,7 @@ export default function App() {
 
     const addHost = (h: any) => {
       const url = (h.lanUrl || (h.lanIp ? `http://${h.lanIp}:3000` : '')).trim().replace(/\/+$/, '');
-      if (!url || seenUrls.has(url)) return;
+      if (!h.companyCode || !url || seenUrls.has(url)) return;
       if (h.companyCode === 'SWOR-6156' || (h.companyName && h.companyName.toUpperCase() === 'SRA')) {
         return; // Ignore stale legacy records
       }
@@ -309,23 +309,6 @@ export default function App() {
         'http://127.0.0.1:3000',
       ])).filter(Boolean) as string[];
 
-      // Try local subnet discovery if available
-      if (window.electronAPI?.getLanIps) {
-        try {
-          const lanIps = await window.electronAPI.getLanIps();
-          for (const item of lanIps) {
-            const parts = item.ip.split('.');
-            if (parts.length === 4) {
-              const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
-              // Common host IPs on LAN
-              ['1', '100', '101', '102', '105', '110', '150'].forEach((lastOctet) => {
-                candidateUrls.push(`http://${prefix}.${lastOctet}:3000`);
-              });
-            }
-          }
-        } catch { }
-      }
-
       await Promise.allSettled(
         Array.from(new Set(candidateUrls)).map(async (target) => {
           const cleanTarget = target.trim().replace(/\/+$/, '');
@@ -342,7 +325,7 @@ export default function App() {
                   companyName: probeInfo.companyName,
                   adminName: probeInfo.adminName,
                   lanUrl: cleanTarget,
-                  lanIp: probeInfo.lanIp || cleanTarget.replace(/^https?:\/\//, '').split(':')[0],
+                  lanIp: cleanTarget.replace(/^https?:\/\//, '').split(':')[0],
                 });
               }
             }
@@ -370,7 +353,7 @@ export default function App() {
 
       if (discoveredList.length > 0) {
         setDiscoveredHosts(discoveredList);
-        const savedServer = (localStorage.getItem('obt_dedicated_host_url') || localStorage.getItem('obt_last_server_url') || '').trim().replace(/\/+$/, '');
+        const savedServer = (localStorage.getItem('obt_manual_office') || localStorage.getItem('obt_dedicated_host_url') || localStorage.getItem('obt_last_server_url') || '').trim().replace(/\/+$/, '');
         const savedCode = (localStorage.getItem('obt_company_code') || '').trim().toUpperCase();
 
         // 1. First priority: exactly match the server URL that was previously connected!
@@ -390,6 +373,7 @@ export default function App() {
           targetHost = discoveredList.find((h) => h.lanIp !== '127.0.0.1') || discoveredList[0];
         }
 
+        if (localStorage.getItem('obt_manual_office') && targetHost?.lanUrl !== savedServer) return;
         if (targetHost?.lanUrl && targetHost.companyCode !== 'SWOR-6156' && targetHost.companyName !== 'SRA') {
           setEmployeeServerUrl(targetHost.lanUrl);
           localStorage.setItem('obt_last_server_url', targetHost.lanUrl);

@@ -1,3 +1,4 @@
+import { officeAddress } from './src/utils/lan-address.ts';
 import { employeeAllowed, employeeLogin, shiftToken, validShiftToken, validEmployeeChange } from './src/server/employee-auth.ts';
 import { listBackups, manualBackup, prepareRestore, saveArchive } from './src/server/backups.ts';
 import { reconcileInput } from './src/utils/lan-recovery.ts';
@@ -110,32 +111,29 @@ async function startServer() {
   }
   const activeLanSessions = new Map<string, ActiveLanSession>();
 
-  function getLocalLanIps(): { ip: string; iface: string }[] {
+  function getLocalLanIps(): { ip: string; iface: string; netmask:string }[] {
     if (process.env.OBT_LOOPBACK_ONLY === '1') return [];
     let interfaces: ReturnType<typeof os.networkInterfaces>;
     try { interfaces = os.networkInterfaces(); } catch { return []; }
-    const results: { ip: string; iface: string }[] = [];
+    const results: { ip: string; iface: string; netmask:string }[] = [];
     for (const [name, addrs] of Object.entries(interfaces)) {
       if (!addrs) continue;
       for (const addr of addrs) {
         if (addr.family === 'IPv4' && !addr.internal) {
-          results.push({ ip: addr.address, iface: name });
+          results.push({ ip: addr.address, iface: name, netmask:addr.netmask });
         }
       }
     }
     return results;
   }
 
-  function getPrimaryLanIp(): string {
-    const ips = getLocalLanIps();
-    if (ips.length === 0) return '127.0.0.1';
-    const privateIp = ips.find(
-      (i) =>
-        i.ip.startsWith('192.168.') ||
-        i.ip.startsWith('10.') ||
-        /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(i.ip)
-    );
-    return privateIp ? privateIp.ip : ips[0].ip;
+  function getPrimaryLanIp(peer = '', local = '') {
+    return officeAddress(getLocalLanIps(), peer, local);
+  }
+
+  function listeningPort() {
+    const address = httpServer.address();
+    return address && typeof address !== 'string' ? address.port : PORT;
   }
 
   function startUdpDiscoveryService() {
@@ -150,7 +148,7 @@ async function startServer() {
         try {
           const data = JSON.parse(msg.toString('utf8'));
           if (data && (data.type === 'OBT_DISCOVER' || data.type === 'OBT_PING_COMPANY')) {
-            const primaryIp = getPrimaryLanIp();
+            const primaryIp = getPrimaryLanIp(rinfo.address);
             const responsePacket = Buffer.from(
               JSON.stringify({
                 type: 'OBT_HOST_RESPONSE',
@@ -159,9 +157,9 @@ async function startServer() {
                 companyName: store.db.organization.name || '',
                 adminName: store.db.organization.adminName || '',
                 isHostConfigured: Boolean(store.db.organization.companyCode && store.db.organization.name),
-                port: PORT,
+                port: listeningPort(),
                 lanIp: primaryIp,
-                lanUrl: `http://${primaryIp}:${PORT}`,
+                lanUrl: `http://${primaryIp}:${listeningPort()}`,
                 allIps: getLocalLanIps().map((i) => i.ip),
               }),
               'utf8'
@@ -192,9 +190,9 @@ async function startServer() {
                   companyName: store.db.organization.name,
                   adminName: store.db.organization.adminName || '',
                   isHostConfigured: true,
-                  port: PORT,
+                  port: listeningPort(),
                   lanIp: primaryIp,
-                  lanUrl: `http://${primaryIp}:${PORT}`,
+                  lanUrl: `http://${primaryIp}:${listeningPort()}`,
                   allIps: getLocalLanIps().map((i) => i.ip),
                 }),
                 'utf8'
@@ -1206,14 +1204,14 @@ async function startServer() {
   // 1.5. LOCAL LAN DISCOVERY & DIRECT EMPLOYEE CONNECTION
   // ==========================================================================
   app.get('/api/lan/info', (_req, res) => {
-    const lanIp = getPrimaryLanIp();
+    const lanIp = getPrimaryLanIp(_req.socket.remoteAddress, _req.socket.localAddress);
     const allInterfaces = getLocalLanIps();
     const auth = _req.headers.authorization;
     const sessions = auth?.startsWith('Bearer ') && sessionAdmin(auth.slice(7)) ? [...activeLanSessions.values()] : [];
     res.json({
       lanIp,
-      port: PORT,
-      lanUrl: `http://${lanIp}:${PORT}`,
+      port: listeningPort(),
+      lanUrl: `http://${lanIp}:${listeningPort()}`,
       hostName: os.hostname(),
       allInterfaces,
       connectedLanEmployees: sessions,
@@ -1228,7 +1226,7 @@ async function startServer() {
 
   // Dedicated lightweight endpoint for Company Code validation & LAN connection
   app.get('/api/company/info', (_req, res) => {
-    const lanIp = getPrimaryLanIp();
+    const lanIp = getPrimaryLanIp(_req.socket.remoteAddress, _req.socket.localAddress);
     res.json({
       success: true,
       companyCode: store.db.organization.companyCode || '',
@@ -1238,8 +1236,8 @@ async function startServer() {
       isHost: true,
       isHostConfigured: Boolean(store.db.organization.companyCode && store.db.organization.name),
       lanIp,
-      port: PORT,
-      lanUrl: `http://${lanIp}:${PORT}`,
+      port: listeningPort(),
+      lanUrl: `http://${lanIp}:${listeningPort()}`,
       allInterfaces: getLocalLanIps(),
       hostName: os.hostname(),
     });
